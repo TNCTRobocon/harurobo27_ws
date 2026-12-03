@@ -13,6 +13,7 @@
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
   <depend>sequence_interfaces</depend>
+  <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>can_socketcan_common</depend>
 

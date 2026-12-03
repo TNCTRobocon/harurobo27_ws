@@ -30,6 +30,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "sequence_interfaces/action/sequence.hpp"
+#include "std_msgs/msg/string.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
 class ShootBeltMeasurement final : public rclcpp::Node
@@ -45,6 +46,8 @@ public:
   : Node("shoot_belt_measurement")
   {
     action_name_ = declare_parameter<std::string>("action_name", "/shoot_belt/execute");
+    timing_event_topic_ = declare_parameter<std::string>(
+      "timing_event_topic", "/shoot_belt/timing_event");
     can_interface_ = declare_parameter<std::string>("can_interface", "can0");
     can_error_log_path_ = declare_parameter<std::string>(
       "can_error_log_path", "/tmp/shoot_belt_measurement_can_rx_error.log");
@@ -90,6 +93,14 @@ public:
       std::bind(&ShootBeltMeasurement::pollForActionServer, this));
     action_server_timer_->cancel();
 
+    timing_event_sub_ = create_subscription<std_msgs::msg::String>(
+      timing_event_topic_, rclcpp::QoS(100),
+      std::bind(&ShootBeltMeasurement::onTimingEvent, this, std::placeholders::_1));
+    result_finalize_timer_ = create_wall_timer(
+      std::chrono::milliseconds(100),
+      std::bind(&ShootBeltMeasurement::finalizePendingResult, this));
+    result_finalize_timer_->cancel();
+
     can_receiver_running_.store(true);
     can_receiver_thread_ = std::thread(
       &ShootBeltMeasurement::canReceiveLoop, this);
@@ -124,6 +135,13 @@ private:
     SteadyTime time{};
   };
 
+  struct TimingEvent
+  {
+    std::string goal_uuid;
+    std::string event_name;
+    int64_t steady_time_ns{0};
+  };
+
   struct SeriesRow
   {
     double elapsed_since_action_ms{0.0};
@@ -149,6 +167,10 @@ private:
     bool have_position_at_current_can{false};
 
     SystemClock::time_point action_start_system{};
+    SteadyTime service_request_time{};
+    bool have_service_request_time{false};
+    std::string goal_uuid;
+    std::vector<TimingEvent> timing_events;
     SteadyTime action_start{};
     SteadyTime current_can_time{};
     SteadyTime position_change_first_time{};
@@ -187,6 +209,68 @@ private:
   static double elapsedMilliseconds(const SteadyTime & start, const SteadyTime & end)
   {
     return std::chrono::duration<double, std::milli>(end - start).count();
+  }
+
+  static int64_t steadyTimeNanoseconds(const SteadyTime & time)
+  {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      time.time_since_epoch()).count();
+  }
+
+  void recordTimingEventLocked(
+    const std::string & goal_uuid,
+    const std::string & event_name,
+    const SteadyTime & event_time)
+  {
+    timing_events_.push_back(
+      TimingEvent{goal_uuid, event_name, steadyTimeNanoseconds(event_time)});
+  }
+
+  void onTimingEvent(const std_msgs::msg::String::SharedPtr message)
+  {
+    const auto first_separator = message->data.find('|');
+    if (first_separator == std::string::npos) {
+      RCLCPP_WARN(get_logger(), "Ignoring malformed timing event message");
+      return;
+    }
+    const auto second_separator = message->data.find('|', first_separator + 1U);
+    if (second_separator == std::string::npos) {
+      RCLCPP_WARN(get_logger(), "Ignoring malformed timing event message");
+      return;
+    }
+
+    TimingEvent event;
+    event.goal_uuid = message->data.substr(0, first_separator);
+    event.event_name = message->data.substr(
+      first_separator + 1U, second_separator - first_separator - 1U);
+    try {
+      event.steady_time_ns = std::stoll(message->data.substr(second_separator + 1U));
+    } catch (const std::exception &) {
+      RCLCPP_WARN(get_logger(), "Ignoring timing event with invalid monotonic timestamp");
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (timing_capture_active_) {
+      timing_events_.push_back(std::move(event));
+    }
+  }
+
+  void finalizePendingResult()
+  {
+    result_finalize_timer_->cancel();
+    std::string result_code;
+    std::string reason;
+    {
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      if (!pending_result_valid_) {
+        return;
+      }
+      result_code = pending_result_code_;
+      reason = pending_result_reason_;
+      pending_result_valid_ = false;
+    }
+    finishMeasurement(result_code, reason);
   }
 
   static std::string csvEscape(const std::string & value)
@@ -253,6 +337,7 @@ private:
     const std::shared_ptr<std_srvs::srv::Trigger::Request>,
     std::shared_ptr<std_srvs::srv::Trigger::Response> response)
   {
+    const auto service_received_time = SteadyClock::now();
     {
       std::lock_guard<std::mutex> lock(data_mutex_);
       if (measurement_active_ || waiting_for_action_server_ ||
@@ -263,6 +348,13 @@ private:
           "A measurement is active, waiting to start, or waiting for flight-distance input";
         return;
       }
+      timing_events_.clear();
+      measurement_goal_uuid_.clear();
+      pending_result_valid_ = false;
+      service_request_time_ = service_received_time;
+      have_service_request_time_ = true;
+      timing_capture_active_ = true;
+      recordTimingEventLocked("", "client_service_received", service_received_time);
       waiting_for_action_server_ = true;
       action_server_deadline_ = SteadyClock::now() +
         std::chrono::duration_cast<SteadyClock::duration>(
@@ -312,6 +404,7 @@ private:
       {
         std::lock_guard<std::mutex> lock(data_mutex_);
         waiting_for_action_server_ = false;
+        timing_capture_active_ = false;
       }
       action_server_timer_->cancel();
       RCLCPP_ERROR(
@@ -382,14 +475,24 @@ private:
       [this](const GoalHandle::SharedPtr goal_handle)
       {
         if (!goal_handle) {
+          {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            recordTimingEventLocked(
+              "", "client_goal_rejected_response_received", SteadyClock::now());
+          }
           RCLCPP_ERROR(get_logger(), "shoot_belt rejected the measurement Action Goal");
           finishMeasurement("REJECTED", "Action Goal was rejected by shoot_belt");
           return;
         }
 
+        const auto response_time = SteadyClock::now();
+        const auto goal_uuid = rclcpp_action::to_string(goal_handle->get_goal_id());
         {
           std::lock_guard<std::mutex> lock(data_mutex_);
+          measurement_goal_uuid_ = goal_uuid;
           goal_accepted_ = true;
+          recordTimingEventLocked(
+            goal_uuid, "client_goal_response_received", response_time);
         }
         RCLCPP_INFO(get_logger(), "shoot_belt accepted the measurement Action Goal");
       };
@@ -435,7 +538,22 @@ private:
         } else {
           reason = "Action result message was empty";
         }
-        finishMeasurement(result_code, reason);
+        const auto result_received_time = SteadyClock::now();
+        const auto result_goal_uuid = rclcpp_action::to_string(result.goal_id);
+        {
+          std::lock_guard<std::mutex> lock(data_mutex_);
+          if (!result_goal_uuid.empty()) {
+            measurement_goal_uuid_ = result_goal_uuid;
+          }
+          recordTimingEventLocked(
+            measurement_goal_uuid_, "client_action_result_received", result_received_time);
+          pending_result_code_ = result_code;
+          pending_result_reason_ = reason;
+          pending_result_valid_ = true;
+        }
+        // Allow the reliable server-event topic to deliver its terminal marker
+        // before the per-shot CSV snapshot is finalized.
+        result_finalize_timer_->reset();
       };
 
     try {
@@ -444,12 +562,10 @@ private:
         "Sending /shoot_belt/execute Goal (operation=%u)",
         static_cast<unsigned>(goal.operation));
       {
-        // Capture the baseline and clocks immediately before invoking the Action
-        // Client send API. No logging or other work is performed between this
-        // timestamp and async_send_goal().
+        // Capture feedback baselines first. Timestamp the Action send only after
+        // the initial time-series row has been prepared, immediately before the
+        // async_send_goal() call below.
         std::lock_guard<std::mutex> lock(data_mutex_);
-        action_start_ = SteadyClock::now();
-        action_start_system_ = SystemClock::now();
         position_at_action_start_mm_ = latest_position_.value;
         measurement_previous_position_ = latest_position_;
         have_measurement_previous_position_ = latest_position_.valid;
@@ -459,7 +575,12 @@ private:
             static_cast<double>(latest_velocity_.value);
           max_abs_velocity_rad_s_ = std::abs(velocity_at_action_start_rad_s_);
         }
-        appendSeriesRowLocked(action_start_, "action_start");
+        const auto series_snapshot_time = SteadyClock::now();
+        action_start_ = series_snapshot_time;
+        appendSeriesRowLocked(series_snapshot_time, "action_start");
+        action_start_ = SteadyClock::now();
+        action_start_system_ = SystemClock::now();
+        recordTimingEventLocked("", "client_goal_send_api_called", action_start_);
       }
       (void)action_client_->async_send_goal(goal, options);
     } catch (const std::exception & exception) {
@@ -530,6 +651,8 @@ private:
     }
 
     have_current_can_ = true;
+    recordTimingEventLocked(
+      measurement_goal_uuid_, "client_first_nonzero_current_can_socketcan_received", receive_time);
     current_can_time_ = receive_time;
     current_can_a_ = static_cast<double>(current_a);
     action_to_current_can_socketcan_receive_ms_ =
@@ -795,6 +918,7 @@ private:
       }
 
       measurement_active_ = false;
+      timing_capture_active_ = false;
       action_result_code_ = result_code;
       action_result_reason_ = reason;
 
@@ -806,6 +930,16 @@ private:
       snapshot.have_velocity_at_action_start = have_velocity_at_action_start_;
       snapshot.have_position_at_current_can = have_position_at_current_can_;
       snapshot.action_start_system = action_start_system_;
+      snapshot.service_request_time = service_request_time_;
+      snapshot.have_service_request_time = have_service_request_time_;
+      snapshot.goal_uuid = measurement_goal_uuid_;
+      for (const auto & event : timing_events_) {
+        if (event.goal_uuid.empty() || snapshot.goal_uuid.empty() ||
+          event.goal_uuid == snapshot.goal_uuid)
+        {
+          snapshot.timing_events.push_back(event);
+        }
+      }
       snapshot.action_start = action_start_;
       snapshot.current_can_time = current_can_time_;
       snapshot.position_change_first_time = position_change_first_time_;
@@ -878,6 +1012,43 @@ private:
       }
     }
     return false;
+  }
+
+  static const TimingEvent * findTimingEvent(
+    const std::vector<TimingEvent> & events, const std::string & event_name)
+  {
+    const auto it = std::find_if(
+      events.begin(), events.end(), [&event_name](const TimingEvent & event) {
+        return event.event_name == event_name;
+      });
+    return it == events.end() ? nullptr : &(*it);
+  }
+
+  static bool timingIntervalMilliseconds(
+    const MeasurementSnapshot & snapshot,
+    const std::string & start_event,
+    const std::string & end_event,
+    double & elapsed_ms)
+  {
+    const auto * start = findTimingEvent(snapshot.timing_events, start_event);
+    const auto * end = findTimingEvent(snapshot.timing_events, end_event);
+    if (start == nullptr || end == nullptr || end->steady_time_ns < start->steady_time_ns) {
+      return false;
+    }
+    elapsed_ms = static_cast<double>(end->steady_time_ns - start->steady_time_ns) / 1.0e6;
+    return true;
+  }
+
+  static void writeTimingInterval(
+    std::ostream & output,
+    const MeasurementSnapshot & snapshot,
+    const std::string & start_event,
+    const std::string & end_event)
+  {
+    double elapsed_ms = 0.0;
+    if (timingIntervalMilliseconds(snapshot, start_event, end_event, elapsed_ms)) {
+      output << elapsed_ms;
+    }
   }
 
   bool appendExperimentSummary(
@@ -1054,7 +1225,20 @@ private:
               << "action_to_position_change_ms,current_can_to_position_change_ms,"
               << "current_can_to_position_confirmation_ms,max_abs_velocity_rad_s,"
               << "max_abs_position_delta_from_action_start_mm,last_action_phase,"
-              << "last_action_progress\n";
+              << "last_action_progress,service_to_action_send_ms,"
+              << "action_send_to_server_goal_received_ms,"
+              << "server_goal_received_to_accept_decision_ms,"
+              << "server_accept_decision_to_client_goal_response_ms,"
+              << "server_accept_callback_to_worker_ready_ms,"
+              << "worker_ready_to_execute_started_ms,"
+              << "execute_started_to_initial_feedback_ready_ms,"
+              << "initial_feedback_ready_to_current_mode_command_ms,"
+              << "current_mode_command_to_mode_feedback_ms,"
+              << "mode_feedback_to_first_nonzero_current_publish_ms,"
+              << "action_send_to_first_nonzero_current_publish_ms,"
+              << "first_nonzero_current_publish_to_socketcan_receive_ms,"
+              << "action_send_to_client_result_received_ms,"
+              << "server_result_to_client_result_received_ms\n";
       summary << csvEscape(formatSystemTime(snapshot.action_start_system)) << ','
               << (snapshot.goal_accepted ? "true" : "false") << ','
               << csvEscape(snapshot.action_result_code) << ','
@@ -1084,8 +1268,81 @@ private:
       summary << ',' << snapshot.max_abs_velocity_rad_s << ','
               << snapshot.max_abs_position_delta_from_action_start_mm << ','
               << snapshot.last_action_phase << ','
-              << snapshot.last_action_progress << '\n';
+              << snapshot.last_action_progress << ',';
+      writeTimingInterval(summary, snapshot,
+        "client_service_received", "client_goal_send_api_called");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "client_goal_send_api_called", "server_goal_callback_received");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_goal_callback_received", "server_goal_accept_decision");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_goal_accept_decision", "client_goal_response_received");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_goal_accepted_callback", "server_worker_ready_for_dispatch");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_worker_ready_for_dispatch", "server_execute_started");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_execute_started", "server_initial_feedback_ready");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_initial_feedback_ready", "server_current_mode_command_published");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_current_mode_command_published", "server_current_mode_feedback_confirmed");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_current_mode_feedback_confirmed", "server_first_nonzero_current_published");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "client_goal_send_api_called", "server_first_nonzero_current_published");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_first_nonzero_current_published",
+        "client_first_nonzero_current_can_socketcan_received");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "client_goal_send_api_called", "client_action_result_received");
+      summary << ',';
+      writeTimingInterval(summary, snapshot,
+        "server_result_transition_completed", "client_action_result_received");
+      summary << '\n';
       summary.close();
+
+      const auto events_path = session_directory / "events.csv";
+      std::ofstream events_output(events_path);
+      if (!events_output.is_open()) {
+        throw std::runtime_error("Could not open " + events_path.string());
+      }
+      events_output << "event,goal_uuid,steady_clock_ns,"
+                    << "elapsed_since_service_request_ms,elapsed_since_action_send_ms\n";
+      auto sorted_events = snapshot.timing_events;
+      std::sort(sorted_events.begin(), sorted_events.end(),
+        [](const TimingEvent & lhs, const TimingEvent & rhs) {
+          return lhs.steady_time_ns < rhs.steady_time_ns;
+        });
+      const auto service_start_ns = snapshot.have_service_request_time ?
+        steadyTimeNanoseconds(snapshot.service_request_time) : 0;
+      const auto action_start_ns = steadyTimeNanoseconds(snapshot.action_start);
+      events_output << std::fixed << std::setprecision(6);
+      for (const auto & event : sorted_events) {
+        events_output << event.event_name << ',' << csvEscape(event.goal_uuid) << ','
+                      << event.steady_time_ns << ',';
+        if (snapshot.have_service_request_time && event.steady_time_ns >= service_start_ns) {
+          events_output << static_cast<double>(event.steady_time_ns - service_start_ns) / 1.0e6;
+        }
+        events_output << ',';
+        if (event.steady_time_ns >= action_start_ns) {
+          events_output << static_cast<double>(event.steady_time_ns - action_start_ns) / 1.0e6;
+        }
+        events_output << '\n';
+      }
+      events_output.close();
 
       const auto series_path = session_directory / "timeseries.csv";
       std::ofstream series(series_path);
@@ -1117,8 +1374,15 @@ private:
 
       RCLCPP_INFO(
         get_logger(),
-        "Measurement saved: %s (summary.csv, timeseries.csv; %zu feedback rows)",
+        "Measurement saved: %s (summary.csv, events.csv, timeseries.csv; %zu feedback rows)",
         session_directory.string().c_str(), snapshot.rows.size());
+      if (snapshot.goal_accepted &&
+        findTimingEvent(snapshot.timing_events, "server_goal_callback_received") == nullptr)
+      {
+        RCLCPP_WARN(
+          get_logger(),
+          "No Action Server timing events were received; rebuild and run the updated shoot_belt node");
+      }
       if (!snapshot.have_current_can) {
         RCLCPP_WARN(get_logger(), "No non-zero current CAN frame was observed");
       }
@@ -1141,6 +1405,7 @@ private:
   }
 
   std::string action_name_;
+  std::string timing_event_topic_;
   std::string can_interface_;
   std::string can_error_log_path_;
   std::string start_service_name_;
@@ -1162,6 +1427,8 @@ private:
   std::atomic<bool> node_shutting_down_{false};
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_service_;
   rclcpp::TimerBase::SharedPtr action_server_timer_;
+  rclcpp::TimerBase::SharedPtr result_finalize_timer_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr timing_event_sub_;
 
   std::mutex data_mutex_;
   bool waiting_for_action_server_{false};
@@ -1174,12 +1441,16 @@ private:
   bool have_position_change_{false};
   bool have_position_confirmation_{false};
   bool awaiting_distance_input_{false};
+  bool timing_capture_active_{false};
+  bool have_service_request_time_{false};
+  bool pending_result_valid_{false};
   bool have_measurement_previous_position_{false};
   bool have_measurement_position_crossing_{false};
   bool have_angular_velocity_at_position_{false};
   bool angular_velocity_interpolation_failed_{false};
 
   SteadyTime action_server_deadline_{};
+  SteadyTime service_request_time_{};
   SteadyTime measurement_crossing_time_{};
   TimedValue measurement_previous_position_;
   SteadyTime action_start_{};
@@ -1205,6 +1476,10 @@ private:
   double last_action_progress_{0.0};
   std::string action_result_code_{"UNKNOWN"};
   std::string action_result_reason_;
+  std::string measurement_goal_uuid_;
+  std::string pending_result_code_;
+  std::string pending_result_reason_;
+  std::vector<TimingEvent> timing_events_;
   std::vector<SeriesRow> rows_;
 };
 

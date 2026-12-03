@@ -1,6 +1,7 @@
 shoot_belt_measurement_node:
   ros__parameters:
     action_name: /shoot_belt/execute
+    timing_event_topic: /shoot_belt/timing_event
 
     # Linux SocketCAN interface used for direct measurement reception.
     can_interface: can0

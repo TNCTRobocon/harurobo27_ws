@@ -1,15 +1,19 @@
 # shoot_belt_measurement
 
-shoot_belt の Action 開始、目標電流 CAN フレームのSocketCAN受信、位置フィードバック変化のタイミングを計測し、位置・速度の時系列を CSV に保存する ROS 2 パッケージです。can_socketcan_common::CanReceiver を使用します。
+shoot_belt のサービス要求、Action送受信、サーバー内部の処理段階、目標電流指令、CAN受信までの遅延を計測し、位置・角速度の時系列とともにCSVへ保存する ROS 2 パッケージです。can_socketcan_common::CanReceiver を使用します。
 
 ## 計測内容
 
 - /shoot_belt/execute に operation=1 の Action Goal を1回送信する。
-- Action Client API の Goal 送信直前を計測時刻0とする。
+- サービス要求受信時刻と、Action Client API の Goal 送信直前時刻を個別に記録する。Action送信直前をAction基準時刻0とする。
+- shoot_belt Action ServerからGoal UUID付きの時刻イベントを受信し、サーバー受信・受理判断・受理後コールバック・実行スレッド開始を記録する。
+- サーバー内部の初期フィードバック確認、電流制御モード指令、モードフィードバック確認、最初の非ゼロ電流指令の各時刻を記録する。
+- Action Client側のGoal受理応答と、Action結果コールバック受信時刻を記録する。
 - can_interface（既定値 can0）を直接受信し、標準CAN ID 0x100、DLC=4のfloat32 little-endianフレームのうち、絶対値が current_zero_epsilon_a を超える最初の電流指令を検出する。初期化時の0 Aフレームは除外する。
 - 最初の非ゼロ電流CANフレーム受信時点の最新位置を基準にし、位置変化しきい値を連続サンプルで超えた場合に位置変化を確定する。
 - しきい値を最初に超えた時刻と、連続サンプル数を満たして確定した時刻の両方を保存する。
 - Action開始からAction終了まで、位置または速度の更新ごとに最新値と各サンプルの時刻・経過時間・サンプル年齢を保存する。
+- 各イベントは同一ホストの std::chrono::steady_clock で計測する。サーバーイベントはGoal UUIDで対象Actionに対応付ける。
 - measurement_position_mm で指定した、各Action開始位置からの移動距離に到達した時刻を位置サンプル間で補間する。
 - その時刻を挟むCAN ID 0x210の角速度サンプルを時間補間し、指定移動距離での角速度 [rad/s] を抽出する。前後の角速度サンプル間隔が50 msを超える場合は、推定値を作らず計測失敗とする。
 - Action完了後、Goalが受理され、非ゼロの指示電流CANを確認できた射出について、ターミナルから飛距離 [m] の入力を受け付ける。入力はROS 2コールバックとは別スレッドで処理する。
@@ -24,13 +28,13 @@ CANフレームは CanReceiver::receive() がSocketCANソケットから返し�
 ```bash
 source /opt/ros/jazzy/setup.bash
 cd ~/enemyrobot26_ws
-colcon build --packages-up-to shoot_belt_measurement --symlink-install
+colcon build --packages-up-to shoot_belt shoot_belt_measurement --symlink-install
 source install/setup.bash
 ```
 
 ## 起動・計測
 
-従来どおり shoot_belt と ros2_socketcan の送受信ノードを起動します。shoot_belt_measurement はそれらのROSトピックを購読せず、同じ can0 を独立したSocketCANソケットで受信します。
+shoot_belt と shoot_belt_measurement は、今回のタイミング計測機能を含むバージョンに両方ともビルドしてください。shoot_belt は /shoot_belt/timing_event にGoal UUID付きのサーバーイベントを publish します。shoot_belt_measurement はこのイベントトピックを購読し、同時に同じ can0 を独立したSocketCANソケットで受信します。
 
     source /opt/ros/jazzy/setup.bash
     cd ~/enemyrobot26_ws
@@ -53,7 +57,8 @@ Action完了後、shoot_belt_measurement を起動したターミナルに飛距
 実験一覧は ~/.ros/shoot_belt_measurement/summary.csv に追記します。従来の詳細計測CSVは ~/.ros/shoot_belt_measurement/<日時>/ に実験ごとに保存します。
 
 - ~/.ros/shoot_belt_measurement/summary.csv: 実験一覧。列は timestamp,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m。指示電流はCAN ID 0x100で受信した最初の非ゼロ指令値です。角速度はCAN ID 0x210の値を指定位置の通過時刻に合わせて補間します。
-- ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来どおり、Action→SocketCANでの電流CAN受信、電流CAN→位置変化、位置変化の確定時間、最大速度などを保存します。action_to_current_can_socketcan_receive_ms はAction送信直前からSocketCAN受信までの時間です。
+- ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来の電流CAN受信・位置変化・最大速度などに加え、サービス受信→Action送信、Action送信→サーバーGoal受信、受理判断、実行開始、初期フィードバック確認、モード切替、最初の非ゼロ電流指令、Action結果受信までの区間時間を保存します。計測できなかった区間は空欄です。
+- ~/.ros/shoot_belt_measurement/<日時>/events.csv: イベント名、Goal UUID、steady_clockのナノ秒時刻、サービス受信からの経過時間、Action送信からの経過時間を時系列で保存します。
 - ~/.ros/shoot_belt_measurement/<日時>/timeseries.csv: Action開始からの位置・速度のサンプル時刻と値。各行の updated_signal がその行を追加した信号（position または velocity）を示す。もう一方の値は最新サンプルを保持し、*_age_ms で古さを確認できます。
 
 ## 主なパラメータ
@@ -61,3 +66,8 @@ Action完了後、shoot_belt_measurement を起動したターミナルに飛距
 config/measurement.yaml を参照してください。measurement_position_mm は各Actionの開始位置からの移動距離 [mm] です（初期値300.0 mm）。can_interface は受信するLinux CANインターフェース、can_error_log_path と can_error_log_interval_sec は共通ライブラリの受信エラーログ設定です。特に position_change_threshold_mm と position_change_confirmation_samples は位置フィードバックのノイズに合わせて調整します。
 
 current_can_to_position_change_ms は最初のしきい値交差までの時間です。current_can_to_position_confirmation_ms は連続サンプル条件を満たすまでの時間です。
+
+
+## タイミング計測の注意
+
+タイミングイベントは同じLinuxホスト上で動作する shoot_belt と shoot_belt_measurement の steady_clock を比較します。ノードを別PCへ分けるとsteady_clockの基準時刻が異なるため、このままではノード間の遅延を正しく計算できません。また、server_first_nonzero_current_published はROS Publisher APIの呼び出し時刻であり、物理CANバス上の送信時刻ではありません。CAN側の時刻は従来どおり SocketCAN ソケットで受信した時刻です。

@@ -78,6 +78,8 @@ public:
     emergency_stop_topic_ = declare_parameter<std::string>(
       "emergency_stop_topic", "/shoot_belt/emergency_stop");
     action_name_ = declare_parameter<std::string>("action_name", "/shoot_belt/execute");
+    timing_event_topic_ = declare_parameter<std::string>(
+      "timing_event_topic", "/shoot_belt/timing_event");
     manual_current_service_name_ = declare_parameter<std::string>(
       "manual_current_service_name", "/shoot_belt/manual_current");
     reset_origin_service_name_ = declare_parameter<std::string>(
@@ -104,6 +106,8 @@ public:
     control_period_ = std::chrono::milliseconds(control_period_ms_);
 
     command_pub_ = create_publisher<shoot_belt::msg::ShootBeltCommand>(command_topic_, 20);
+    timing_event_pub_ = create_publisher<std_msgs::msg::String>(
+      timing_event_topic_, rclcpp::QoS(100));
     manual_current_state_pub_ = create_publisher<std_msgs::msg::Float32>(
       manual_current_state_topic_, rclcpp::QoS(1).transient_local());
     operation_state_pub_ = create_publisher<std_msgs::msg::UInt8>(
@@ -251,6 +255,28 @@ private:
     TimePoint mode_time{};
   };
 
+  void publishTimingEvent(
+    const rclcpp_action::GoalUUID & goal_id,
+    const std::string & event_name,
+    const TimePoint & event_time = Clock::now())
+  {
+    std_msgs::msg::String message;
+    const auto timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      event_time.time_since_epoch()).count();
+    message.data = rclcpp_action::to_string(goal_id) + "|" + event_name + "|" +
+      std::to_string(timestamp_ns);
+    timing_event_pub_->publish(message);
+  }
+
+  void publishTimingEvent(
+    const std::shared_ptr<GoalHandle> & goal_handle,
+    const std::string & event_name)
+  {
+    if (goal_handle) {
+      publishTimingEvent(goal_handle->get_goal_id(), event_name);
+    }
+  }
+
   void validateParameters()
   {
     const auto finite = [](double value) {return std::isfinite(value);};
@@ -310,9 +336,10 @@ private:
   }
 
   rclcpp_action::GoalResponse handleGoal(
-    const rclcpp_action::GoalUUID &,
+    const rclcpp_action::GoalUUID & goal_id,
     std::shared_ptr<const Action::Goal> goal)
   {
+    publishTimingEvent(goal_id, "server_goal_callback_received");
     if (goal->operation != Action::Goal::OPERATION_FULL_CYCLE) {
       RCLCPP_WARN(
         get_logger(), "Rejecting Action: operation must be OPERATION_FULL_CYCLE (1), got %u",
@@ -377,6 +404,7 @@ private:
       static_cast<uint8_t>(operation_state_);
     operation_state_pub_->publish(operation_state_message);
 
+    publishTimingEvent(goal_id, "server_goal_accept_decision");
     return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
   }
 
@@ -562,10 +590,13 @@ private:
 
   void handleAccepted(const std::shared_ptr<GoalHandle> goal_handle)
   {
+    publishTimingEvent(goal_handle, "server_goal_accepted_callback");
     std::lock_guard<std::mutex> lock(worker_mutex_);
     if (worker_thread_.joinable()) {
+      publishTimingEvent(goal_handle, "server_previous_worker_join_begin");
       worker_thread_.join();
     }
+    publishTimingEvent(goal_handle, "server_worker_ready_for_dispatch");
     worker_thread_ = std::thread(
       [this, goal_handle]() {execute(goal_handle);});
   }
@@ -743,7 +774,7 @@ private:
     return Interrupt::NONE;
   }
 
-  void publishCommand(uint8_t command_type, float value)
+  bool publishCommand(uint8_t command_type, float value)
   {
     std::lock_guard<std::mutex> command_lock(command_publish_mutex_);
     const bool stop_latched =
@@ -762,7 +793,7 @@ private:
       // and any mode other than brake. This prevents a racing control-loop
       // iteration from overwriting the stop command.
       if (!safe_zero_current && !brake_mode) {
-        return;
+        return false;
       }
     }
 
@@ -770,11 +801,12 @@ private:
     command.command_type = command_type;
     command.value = value;
     command_pub_->publish(command);
+    return true;
   }
 
-  void publishCurrent(float ampere)
+  bool publishCurrent(float ampere)
   {
-    publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_CURRENT, ampere);
+    return publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_CURRENT, ampere);
   }
 
   // Position commands use millimeters throughout the ROS 2 <-> STM32 protocol.
@@ -783,9 +815,9 @@ private:
     publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_POSITION, position_mm);
   }
 
-  void publishMode(uint8_t mode)
+  bool publishMode(uint8_t mode)
   {
-    publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_MODE, static_cast<float>(mode));
+    return publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_MODE, static_cast<float>(mode));
   }
 
   void publishOriginReset()
@@ -853,6 +885,7 @@ private:
   {
     const auto deadline = Clock::now() +
       std::chrono::duration<double>(mode_confirmation_timeout_sec_);
+    bool timing_event_published = false;
     while (rclcpp::ok() && Clock::now() < deadline) {
       reason = detectInterrupt(goal_handle);
       if (reason != Interrupt::NONE) {
@@ -861,7 +894,11 @@ private:
       if (resend_position) {
         publishPosition(target_position);
       }
-      publishMode(target_mode);
+      const bool mode_command_published = publishMode(target_mode);
+      if (target_mode == 0U && !timing_event_published && mode_command_published) {
+        publishTimingEvent(goal_handle, "server_current_mode_command_published");
+        timing_event_published = true;
+      }
       const auto feedback = getFeedbackSnapshot();
       if (feedback.have_mode && feedback.mode == target_mode &&
         (Clock::now() - feedback.mode_time) <=
@@ -1336,6 +1373,7 @@ private:
 
   void execute(const std::shared_ptr<GoalHandle> goal_handle)
   {
+    publishTimingEvent(goal_handle, "server_execute_started");
     auto result = std::make_shared<Action::Result>();
     Interrupt reason = Interrupt::NONE;
     bool action_succeeded = false;
@@ -1346,6 +1384,7 @@ private:
       if (!waitForInitialFeedback(goal_handle, reason)) {
         throw reason;
       }
+      publishTimingEvent(goal_handle, "server_initial_feedback_ready");
 
       start_position = getFeedbackSnapshot().position;
 
@@ -1355,9 +1394,11 @@ private:
       if (!commandModeAndWait(0U, false, 0.0F, goal_handle, 2U, reason)) {
         throw reason;
       }
+      publishTimingEvent(goal_handle, "server_current_mode_feedback_confirmed");
 
       sendActionFeedback(goal_handle, 3U, 0.1F, "Constant-current acceleration started");
       const auto acceleration_start = Clock::now();
+      bool first_nonzero_current_event_published = false;
       bool acceleration_complete = false;
       while (rclcpp::ok()) {
         reason = detectInterrupt(goal_handle);
@@ -1376,7 +1417,12 @@ private:
         }
         const double moved_mm = std::abs(
           static_cast<double>(feedback.position) - static_cast<double>(start_position));
-        publishCurrent(static_cast<float>(current_for_this_action));
+        const bool current_command_published =
+          publishCurrent(static_cast<float>(current_for_this_action));
+        if (!first_nonzero_current_event_published && current_command_published) {
+          publishTimingEvent(goal_handle, "server_first_nonzero_current_published");
+          first_nonzero_current_event_published = true;
+        }
         const float progress = static_cast<float>(
           std::min(0.65, 0.1 + 0.55 * moved_mm / max_acceleration_distance_mm_));
         sendActionFeedback(
@@ -1485,6 +1531,7 @@ private:
       result->reason =
         "Completed; calculated interval-multiple position reached and held without origin reset";
       goal_handle->succeed(result);
+      publishTimingEvent(goal_handle, "server_result_transition_completed");
       action_succeeded = true;
       RCLCPP_INFO(
         get_logger(),
@@ -1518,6 +1565,7 @@ private:
       } else {
         goal_handle->abort(result);
       }
+      publishTimingEvent(goal_handle, "server_result_transition_completed");
     }
 
     {
@@ -1622,6 +1670,7 @@ private:
   std::string stop_topic_;
   std::string emergency_stop_topic_;
   std::string action_name_;
+  std::string timing_event_topic_;
   std::string manual_current_service_name_;
   std::string reset_origin_service_name_;
   std::string manual_current_state_topic_;
@@ -1632,6 +1681,7 @@ private:
   rclcpp::CallbackGroup::SharedPtr safety_callback_group_;
   rclcpp::CallbackGroup::SharedPtr origin_reset_callback_group_;
   rclcpp::Publisher<shoot_belt::msg::ShootBeltCommand>::SharedPtr command_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_event_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr operation_state_pub_;
   rclcpp::TimerBase::SharedPtr operation_state_timer_;
