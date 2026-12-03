@@ -10,6 +10,10 @@ shoot_belt の Action 開始、目標電流 CAN フレームのSocketCAN受信�
 - 最初の非ゼロ電流CANフレーム受信時点の最新位置を基準にし、位置変化しきい値を連続サンプルで超えた場合に位置変化を確定する。
 - しきい値を最初に超えた時刻と、連続サンプル数を満たして確定した時刻の両方を保存する。
 - Action開始からAction終了まで、位置または速度の更新ごとに最新値と各サンプルの時刻・経過時間・サンプル年齢を保存する。
+- measurement_position_mm で指定した、各Action開始位置からの移動距離に到達した時刻を位置サンプル間で補間する。
+- その時刻を挟むCAN ID 0x210の角速度サンプルを時間補間し、指定移動距離での角速度 [rad/s] を抽出する。前後の角速度サンプル間隔が50 msを超える場合は、推定値を作らず計測失敗とする。
+- Action完了後、Goalが受理され、非ゼロの指示電流CANを確認できた射出について、ターミナルから飛距離 [m] の入力を受け付ける。入力はROS 2コールバックとは別スレッドで処理する。
+- 飛距離入力後、~/.ros/shoot_belt_measurement/summary.csv に実験一覧を1行追記する。角速度を取得できなかった場合も飛距離と他の値は保存し、角速度欄は空欄にする。
 
 CANフレームは CanReceiver::receive() がSocketCANソケットから返した直後に検出します。Action送信時刻、電流CAN受信時刻、位置・速度フレーム受信時刻はすべて std::chrono::steady_clock で記録します。送信側ソケットからのローカルループバック受信を利用するため、SocketCANのループバックが有効である必要があります。ハードウェアタイムスタンプではないため、CSVの時刻は物理バス上の厳密な送信時刻ではなく、Linux SocketCAN受信経路でユーザー空間に届いた時刻です。
 
@@ -40,17 +44,20 @@ source install/setup.bash
     source install/setup.bash
     ros2 service call /shoot_belt_measurement/start std_srvs/srv/Trigger "{}"
 
-サービス要求を受け付けると、Action Server と新しい位置CANフィードバックが利用可能になった時点で operation=1 の Goal を1回送信します。ノード起動だけではモーター動作を開始しません。同時に複数の計測を開始することはできません。
+サービス要求を受け付けると、Action Server と新しい位置CANフィードバックが利用可能になった時点で operation=1 の Goal を1回送信します。つまり、このサービス呼び出しが射出開始のトリガーです。別途 /shoot_belt/execute の Action Goal を送る必要はありません。ノード起動だけではモーター動作を開始しません。同時に複数の計測を開始することはできません。
+
+Action完了後、shoot_belt_measurement を起動したターミナルに飛距離 [m] の入力欄が表示されます。値を入力すると実験一覧CSVに追記します。飛距離入力が完了するまでは、次の計測開始サービスは受け付けません。
 
 ## CSV出力
 
-デフォルトの保存先は ~/.ros/shoot_belt_measurement/<日時>/ です。
+実験一覧は ~/.ros/shoot_belt_measurement/summary.csv に追記します。従来の詳細計測CSVは ~/.ros/shoot_belt_measurement/<日時>/ に実験ごとに保存します。
 
-- summary.csv: Action→SocketCANでの電流CAN受信、電流CAN→位置変化、位置変化の確定時間、最大速度など。action_to_current_can_socketcan_receive_ms はAction送信直前からSocketCAN受信までの時間です。
-- timeseries.csv: Action開始からの位置・速度のサンプル時刻と値。各行の updated_signal がその行を追加した信号（position または velocity）を示す。もう一方の値は最新サンプルを保持し、*_age_ms で古さを確認できる。
+- ~/.ros/shoot_belt_measurement/summary.csv: 実験一覧。列は timestamp,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m。指示電流はCAN ID 0x100で受信した最初の非ゼロ指令値です。角速度はCAN ID 0x210の値を指定位置の通過時刻に合わせて補間します。
+- ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来どおり、Action→SocketCANでの電流CAN受信、電流CAN→位置変化、位置変化の確定時間、最大速度などを保存します。action_to_current_can_socketcan_receive_ms はAction送信直前からSocketCAN受信までの時間です。
+- ~/.ros/shoot_belt_measurement/<日時>/timeseries.csv: Action開始からの位置・速度のサンプル時刻と値。各行の updated_signal がその行を追加した信号（position または velocity）を示す。もう一方の値は最新サンプルを保持し、*_age_ms で古さを確認できます。
 
 ## 主なパラメータ
 
-config/measurement.yaml を参照してください。can_interface は受信するLinux CANインターフェース、can_error_log_path と can_error_log_interval_sec は共通ライブラリの受信エラーログ設定です。特に position_change_threshold_mm と position_change_confirmation_samples は位置フィードバックのノイズに合わせて調整します。
+config/measurement.yaml を参照してください。measurement_position_mm は各Actionの開始位置からの移動距離 [mm] です（初期値300.0 mm）。can_interface は受信するLinux CANインターフェース、can_error_log_path と can_error_log_interval_sec は共通ライブラリの受信エラーログ設定です。特に position_change_threshold_mm と position_change_confirmation_samples は位置フィードバックのノイズに合わせて調整します。
 
 current_can_to_position_change_ms は最初のしきい値交差までの時間です。current_can_to_position_confirmation_ms は連続サンプル条件を満たすまでの時間です。

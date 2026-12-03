@@ -9,6 +9,11 @@ shoot_belt_measurement_node:
     start_service_name: /shoot_belt_measurement/start
     output_directory: "~/.ros/shoot_belt_measurement"
 
+    # Angular velocity measurement point [mm] from the start position of each Action.
+    # The motor origin is retained between normal shots, so this is travel distance,
+    # not the absolute position feedback value.
+    measurement_position_mm: 300.0
+
     action_server_wait_timeout_sec: 10.0
     initial_feedback_max_age_sec: 0.2
     current_zero_epsilon_a: 0.001

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,12 +13,16 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <poll.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -49,6 +54,8 @@ public:
       "start_service_name", "/shoot_belt_measurement/start");
     output_directory_ = declare_parameter<std::string>(
       "output_directory", "~/.ros/shoot_belt_measurement");
+    measurement_position_mm_ =
+      declare_parameter<double>("measurement_position_mm", 300.0);
 
     action_server_wait_timeout_sec_ =
       declare_parameter<double>("action_server_wait_timeout_sec", 10.0);
@@ -99,9 +106,13 @@ public:
 
   ~ShootBeltMeasurement() override
   {
+    node_shutting_down_.store(true);
     can_receiver_running_.store(false);
     if (can_receiver_thread_.joinable()) {
       can_receiver_thread_.join();
+    }
+    if (distance_input_thread_.joinable()) {
+      distance_input_thread_.join();
     }
   }
 
@@ -147,6 +158,9 @@ private:
     double velocity_at_action_start_rad_s{0.0};
     double position_at_current_can_mm{0.0};
     double current_a{0.0};
+    double measurement_position_mm{0.0};
+    bool have_angular_velocity_at_position{false};
+    double angular_velocity_at_position_rad_s{0.0};
     double action_to_current_can_socketcan_receive_ms{0.0};
     double max_abs_velocity_rad_s{0.0};
     double max_abs_position_delta_from_action_start_mm{0.0};
@@ -227,6 +241,8 @@ private:
       position_change_threshold_mm_ <= 0.0 ||
       !std::isfinite(can_error_log_interval_sec_) ||
       can_error_log_interval_sec_ < 0.0 ||
+      !std::isfinite(measurement_position_mm_) ||
+      measurement_position_mm_ <= 0.0 ||
       position_change_confirmation_samples_ < 1)
     {
       throw std::invalid_argument("One or more measurement parameters are invalid");
@@ -239,9 +255,12 @@ private:
   {
     {
       std::lock_guard<std::mutex> lock(data_mutex_);
-      if (measurement_active_ || waiting_for_action_server_) {
+      if (measurement_active_ || waiting_for_action_server_ ||
+        awaiting_distance_input_)
+      {
         response->success = false;
-        response->message = "A measurement is already active or waiting to start";
+        response->message =
+          "A measurement is active, waiting to start, or waiting for flight-distance input";
         return;
       }
       waiting_for_action_server_ = true;
@@ -333,6 +352,13 @@ private:
       have_position_change_ = false;
       have_position_confirmation_ = false;
       have_position_at_current_can_ = false;
+      have_measurement_position_crossing_ = false;
+      have_angular_velocity_at_position_ = false;
+      angular_velocity_interpolation_failed_ = false;
+      angular_velocity_at_position_rad_s_ = 0.0;
+      measurement_crossing_time_ = SteadyTime{};
+      measurement_previous_position_ = latest_position_;
+      have_measurement_previous_position_ = latest_position_.valid;
       have_velocity_at_action_start_ = false;
       velocity_at_action_start_rad_s_ = 0.0;
       goal_accepted_ = false;
@@ -425,6 +451,8 @@ private:
         action_start_ = SteadyClock::now();
         action_start_system_ = SystemClock::now();
         position_at_action_start_mm_ = latest_position_.value;
+        measurement_previous_position_ = latest_position_;
+        have_measurement_previous_position_ = latest_position_.valid;
         have_velocity_at_action_start_ = latest_velocity_.valid;
         if (have_velocity_at_action_start_) {
           velocity_at_action_start_rad_s_ =
@@ -556,6 +584,54 @@ private:
     max_abs_position_delta_from_action_start_mm_ = std::max(
       max_abs_position_delta_from_action_start_mm_, action_displacement);
 
+    // The configured measurement point is a travel distance from this Action's
+    // start position, not an absolute encoder coordinate. shoot_belt retains its
+    // origin between shots, so this remains repeatable across experiments.
+    if (have_current_can_ && !have_measurement_position_crossing_ &&
+      have_measurement_previous_position_ && now >= action_start_)
+    {
+      const double previous_travel_mm = std::abs(
+        static_cast<double>(measurement_previous_position_.value) -
+        position_at_action_start_mm_);
+      const double current_travel_mm = std::abs(
+        static_cast<double>(position_mm) - position_at_action_start_mm_);
+
+      if (previous_travel_mm <= measurement_position_mm_ &&
+        current_travel_mm >= measurement_position_mm_ &&
+        current_travel_mm > previous_travel_mm)
+      {
+        const double travel_span_mm = current_travel_mm - previous_travel_mm;
+        const double fraction =
+          (measurement_position_mm_ - previous_travel_mm) / travel_span_mm;
+        const double interval_sec = std::chrono::duration<double>(
+          now - measurement_previous_position_.time).count();
+        measurement_crossing_time_ = measurement_previous_position_.time +
+          std::chrono::duration_cast<SteadyClock::duration>(
+          std::chrono::duration<double>(interval_sec * fraction));
+        have_measurement_position_crossing_ = true;
+
+        if (measurement_crossing_time_ < current_can_time_) {
+          angular_velocity_interpolation_failed_ = true;
+          RCLCPP_WARN(
+            get_logger(),
+            "Measurement position %.3f mm was crossed before the first non-zero current command; "
+            "angular velocity will not be recorded",
+            measurement_position_mm_);
+        } else {
+          RCLCPP_INFO(
+            get_logger(),
+            "Measurement travel position %.3f mm crossed; interpolating angular velocity",
+            measurement_position_mm_);
+          tryCaptureAngularVelocityAtPositionLocked();
+        }
+      }
+    }
+
+    measurement_previous_position_.valid = true;
+    measurement_previous_position_.value = position_mm;
+    measurement_previous_position_.time = now;
+    have_measurement_previous_position_ = true;
+
     if (!have_current_can_ || !have_position_at_current_can_ ||
       have_position_change_)
     {
@@ -590,12 +666,91 @@ private:
     }
   }
 
+  void tryCaptureAngularVelocityAtPositionLocked()
+  {
+    if (!have_measurement_position_crossing_ ||
+      have_angular_velocity_at_position_ ||
+      angular_velocity_interpolation_failed_)
+    {
+      return;
+    }
+
+    const auto upper = std::lower_bound(
+      velocity_history_.begin(), velocity_history_.end(), measurement_crossing_time_,
+      [](const TimedValue & sample, const SteadyTime & time) {
+        return sample.time < time;
+      });
+
+    if (upper == velocity_history_.end()) {
+      // Wait for the first velocity sample after the interpolated position crossing.
+      return;
+    }
+
+    if (upper->time == measurement_crossing_time_) {
+      have_angular_velocity_at_position_ = true;
+      angular_velocity_at_position_rad_s_ = static_cast<double>(upper->value);
+    } else {
+      if (upper == velocity_history_.begin()) {
+        return;
+      }
+
+      const auto lower = std::prev(upper);
+      const double interval_sec = std::chrono::duration<double>(
+        upper->time - lower->time).count();
+      if (interval_sec <= 0.0) {
+        angular_velocity_interpolation_failed_ = true;
+        RCLCPP_WARN(
+          get_logger(), "Cannot interpolate angular velocity: invalid sample timestamps");
+        return;
+      }
+
+      // Reject interpolation across a long feedback gap instead of inventing a value.
+      constexpr double kMaximumVelocityInterpolationGapSec = 0.05;
+      if (interval_sec > kMaximumVelocityInterpolationGapSec) {
+        angular_velocity_interpolation_failed_ = true;
+        RCLCPP_WARN(
+          get_logger(),
+          "Cannot interpolate angular velocity at %.3f mm: velocity sample gap %.3f s "
+          "exceeds %.3f s",
+          measurement_position_mm_, interval_sec, kMaximumVelocityInterpolationGapSec);
+        return;
+      }
+
+      const double elapsed_sec = std::chrono::duration<double>(
+        measurement_crossing_time_ - lower->time).count();
+      const double fraction = elapsed_sec / interval_sec;
+      if (fraction < 0.0 || fraction > 1.0) {
+        return;
+      }
+
+      angular_velocity_at_position_rad_s_ =
+        static_cast<double>(lower->value) +
+        (static_cast<double>(upper->value) - static_cast<double>(lower->value)) * fraction;
+      have_angular_velocity_at_position_ = true;
+    }
+
+    RCLCPP_INFO(
+      get_logger(),
+      "Angular velocity at %.3f mm: %.6f rad/s",
+      measurement_position_mm_, angular_velocity_at_position_rad_s_);
+  }
+
   void onVelocity(float velocity_rad_s, const SteadyTime & now)
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
     latest_velocity_.valid = true;
     latest_velocity_.value = velocity_rad_s;
     latest_velocity_.time = now;
+
+    velocity_history_.push_back(latest_velocity_);
+    while (velocity_history_.size() > 2000U) {
+      velocity_history_.pop_front();
+    }
+    while (!velocity_history_.empty() &&
+      std::chrono::duration<double>(now - velocity_history_.front().time).count() > 2.0)
+    {
+      velocity_history_.pop_front();
+    }
 
     if (!measurement_active_) {
       return;
@@ -604,6 +759,7 @@ private:
     max_abs_velocity_rad_s_ = std::max(
       max_abs_velocity_rad_s_, std::abs(static_cast<double>(velocity_rad_s)));
     appendSeriesRowLocked(now, "velocity");
+    tryCaptureAngularVelocityAtPositionLocked();
   }
 
   void appendSeriesRowLocked(const SteadyTime & now, const std::string & source)
@@ -658,6 +814,9 @@ private:
       snapshot.velocity_at_action_start_rad_s = velocity_at_action_start_rad_s_;
       snapshot.position_at_current_can_mm = position_at_current_can_mm_;
       snapshot.current_a = current_can_a_;
+      snapshot.measurement_position_mm = measurement_position_mm_;
+      snapshot.have_angular_velocity_at_position = have_angular_velocity_at_position_;
+      snapshot.angular_velocity_at_position_rad_s = angular_velocity_at_position_rad_s_;
       snapshot.action_to_current_can_socketcan_receive_ms =
         action_to_current_can_socketcan_receive_ms_;
       snapshot.max_abs_velocity_rad_s = max_abs_velocity_rad_s_;
@@ -671,6 +830,12 @@ private:
     }
 
     writeMeasurementFiles(snapshot);
+
+    // Prompt only when the Action was accepted and a non-zero current command
+    // was observed. A rejected Goal must not be recorded as a shot.
+    if (snapshot.goal_accepted && snapshot.have_current_can) {
+      requestFlightDistanceInput(snapshot);
+    }
   }
 
   std::filesystem::path expandOutputDirectory() const
@@ -685,6 +850,167 @@ private:
       }
     }
     return std::filesystem::path(output_directory_);
+  }
+
+  bool readTerminalLine(std::string & line)
+  {
+    while (!node_shutting_down_.load()) {
+      pollfd descriptor{};
+      descriptor.fd = STDIN_FILENO;
+      descriptor.events = POLLIN;
+
+      const int result = ::poll(&descriptor, 1, 200);
+      if (result == 0) {
+        continue;
+      }
+      if (result < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        RCLCPP_ERROR(get_logger(), "Polling terminal input failed: %s", std::strerror(errno));
+        return false;
+      }
+      if ((descriptor.revents & POLLIN) != 0) {
+        return static_cast<bool>(std::getline(std::cin, line));
+      }
+      if ((descriptor.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  bool appendExperimentSummary(
+    const MeasurementSnapshot & snapshot, double distance_m)
+  {
+    const auto base_directory = expandOutputDirectory();
+    std::filesystem::create_directories(base_directory);
+    const auto summary_path = base_directory / "summary.csv";
+    const std::string expected_header =
+      "timestamp,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m";
+
+    const bool write_header = !std::filesystem::exists(summary_path) ||
+      std::filesystem::file_size(summary_path) == 0U;
+    if (!write_header) {
+      std::ifstream existing(summary_path);
+      std::string actual_header;
+      if (!existing.is_open() || !std::getline(existing, actual_header)) {
+        throw std::runtime_error("Could not read existing summary CSV header");
+      }
+      if (actual_header != expected_header) {
+        throw std::runtime_error(
+          "Existing summary.csv has a different header; refusing to append incompatible data");
+      }
+    }
+
+    std::ofstream output(summary_path, std::ios::out | std::ios::app);
+    if (!output.is_open()) {
+      throw std::runtime_error("Could not open " + summary_path.string());
+    }
+
+    if (write_header) {
+      output << expected_header << '\n';
+    }
+
+    output << csvEscape(formatSystemTime(snapshot.action_start_system)) << ','
+           << std::fixed << std::setprecision(6)
+           << snapshot.current_a << ','
+           << snapshot.measurement_position_mm << ',';
+    if (snapshot.have_angular_velocity_at_position) {
+      output << snapshot.angular_velocity_at_position_rad_s;
+    }
+    output << ',' << distance_m << '\n';
+    output.flush();
+    if (!output.good()) {
+      throw std::runtime_error("Failed while writing " + summary_path.string());
+    }
+
+    RCLCPP_INFO(
+      get_logger(), "Experiment summary appended: %s", summary_path.string().c_str());
+    return true;
+  }
+
+  void collectFlightDistance(const MeasurementSnapshot & snapshot)
+  {
+    std::cout << "\n========================================\n"
+              << "       SHOOT BELT MEASUREMENT\n"
+              << "========================================\n"
+              << "日時             : "
+              << formatSystemTime(snapshot.action_start_system) << '\n'
+              << "指示電流         : " << snapshot.current_a << " A\n"
+              << "計測位置         : " << snapshot.measurement_position_mm << " mm\n";
+
+    if (snapshot.have_angular_velocity_at_position) {
+      std::cout << "計測角速度       : "
+                << snapshot.angular_velocity_at_position_rad_s << " rad/s\n";
+    } else {
+      std::cout << "計測角速度       : 計測できませんでした\n"
+                << "警告             : 角速度欄はCSVで空欄になります\n";
+    }
+
+    double distance_m = 0.0;
+    std::string line;
+    bool saved = false;
+    while (!node_shutting_down_.load()) {
+      std::cout << "飛距離を入力してください [m]: " << std::flush;
+      if (!readTerminalLine(line)) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Terminal input is unavailable or closed; flight distance was not saved");
+        break;
+      }
+
+      std::istringstream parser(line);
+      char trailing_character = '\0';
+      if (!(parser >> distance_m) || !std::isfinite(distance_m) ||
+        distance_m < 0.0 || (parser >> trailing_character))
+      {
+        std::cout << "0以上の数値を入力してください（例: 2.35）。\n";
+        continue;
+      }
+
+      try {
+        saved = appendExperimentSummary(snapshot, distance_m);
+      } catch (const std::exception & exception) {
+        RCLCPP_ERROR(
+          get_logger(), "Failed to append experiment summary: %s", exception.what());
+        std::cout << "CSVへの保存に失敗しました。ログを確認してください。\n";
+      }
+      break;
+    }
+
+    if (saved) {
+      std::cout << "実験結果をCSVに保存しました。\n";
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      awaiting_distance_input_ = false;
+    }
+  }
+
+  void requestFlightDistanceInput(const MeasurementSnapshot & snapshot)
+  {
+    {
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      awaiting_distance_input_ = true;
+    }
+
+    if (distance_input_thread_.joinable()) {
+      distance_input_thread_.join();
+    }
+
+    try {
+      distance_input_thread_ = std::thread(
+        &ShootBeltMeasurement::collectFlightDistance, this, snapshot);
+    } catch (const std::exception & exception) {
+      {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        awaiting_distance_input_ = false;
+      }
+      RCLCPP_ERROR(
+        get_logger(), "Could not start flight-distance input thread: %s", exception.what());
+    }
   }
 
   void writeMeasurementFiles(const MeasurementSnapshot & snapshot)
@@ -802,6 +1128,12 @@ private:
           "Position-change threshold (%.3f mm) was not confirmed",
           position_change_threshold_mm_);
       }
+      if (!snapshot.have_angular_velocity_at_position) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Angular velocity at the configured travel distance (%.3f mm) was not measured",
+          measurement_position_mm_);
+      }
     } catch (const std::exception & exception) {
       RCLCPP_ERROR(
         get_logger(), "Failed to save measurement data: %s", exception.what());
@@ -819,12 +1151,15 @@ private:
   double initial_feedback_max_age_sec_{0.2};
   double current_zero_epsilon_a_{0.001};
   double position_change_threshold_mm_{1.0};
+  double measurement_position_mm_{300.0};
   int position_change_confirmation_samples_{3};
 
   rclcpp_action::Client<Action>::SharedPtr action_client_;
   std::unique_ptr<can_socketcan_common::CanReceiver> can_receiver_;
   std::atomic<bool> can_receiver_running_{false};
   std::thread can_receiver_thread_;
+  std::thread distance_input_thread_;
+  std::atomic<bool> node_shutting_down_{false};
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr start_service_;
   rclcpp::TimerBase::SharedPtr action_server_timer_;
 
@@ -838,8 +1173,15 @@ private:
   bool have_position_at_current_can_{false};
   bool have_position_change_{false};
   bool have_position_confirmation_{false};
+  bool awaiting_distance_input_{false};
+  bool have_measurement_previous_position_{false};
+  bool have_measurement_position_crossing_{false};
+  bool have_angular_velocity_at_position_{false};
+  bool angular_velocity_interpolation_failed_{false};
 
   SteadyTime action_server_deadline_{};
+  SteadyTime measurement_crossing_time_{};
+  TimedValue measurement_previous_position_;
   SteadyTime action_start_{};
   SystemClock::time_point action_start_system_{};
   SteadyTime current_can_time_{};
@@ -849,6 +1191,8 @@ private:
   TimedValue latest_position_;
   TimedValue latest_velocity_;
   std::deque<TimedValue> position_history_;
+  std::deque<TimedValue> velocity_history_;
+  double angular_velocity_at_position_rad_s_{0.0};
   double position_at_action_start_mm_{0.0};
   double velocity_at_action_start_rad_s_{0.0};
   double position_at_current_can_mm_{0.0};
