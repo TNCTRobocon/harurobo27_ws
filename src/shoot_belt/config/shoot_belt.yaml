@@ -139,7 +139,7 @@ shoot_belt_sequence:
     manual_move_current_a: 25.0
 
     # GUIのUP/DOWN操作1回あたりの電流変更量 [A]。
-    manual_current_step_a: 0.5
+    manual_current_step_a: 0.1
 
     # 手動電流操作で許可する指令値の下限 [A]。
     manual_min_current_a: 11.0
