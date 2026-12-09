@@ -16,22 +16,22 @@ shoot_belt_sequence:
 
     # 射出時は加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
     # 原点復帰時は、各復帰窓の幅としても使用する。
-    max_acceleration_distance_mm: 563.0
+    max_acceleration_distance_mm: 530.0 # 仮
 
     # 原点復帰窓の基準間隔 [mm]。
     # n * interval ～ n * interval + max_acceleration_distance_mm の窓を n>=0 で作る。
     # 現在位置が窓の中ならその窓で反転し、窓の間なら次の窓まで正方向へ進む。
-    origin_return_interval_mm: 1125.0
+    origin_return_interval_mm: 1432.56
 
     # 原点復帰時の正逆方向の角速度指令の絶対値 [rad/s]。
     # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
-    origin_return_velocity_rad_s: 15.0
+    origin_return_velocity_rad_s: 20.0
 
     # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
     origin_return_position_stable_time_sec: 0.1
 
     # 上記時間内の位置フィードバック最大値－最小値の許容範囲 [mm]。
-    origin_return_position_tolerance_mm: 3.0
+    origin_return_position_tolerance_mm: 5.0
 
     # 逆方向への実移動を検出するため、反転開始位置からこの距離 [mm] 以上変化することを要求する。
     origin_reverse_motion_threshold_mm: 0.1
@@ -57,7 +57,7 @@ shoot_belt_sequence:
     brake_velocity_threshold_rad_s: 3.0
 
     # 速度がしきい値以下で連続している必要時間 [秒]。
-    brake_velocity_stable_time_sec: 0.1
+    brake_velocity_stable_time_sec: 0.01
 
     # ブレーキ開始から速度停止条件成立までの最大待機時間 [秒]。
     # 超過時は異常終了し、原点復帰・原点リセットへ進まない。
