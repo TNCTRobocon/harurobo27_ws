@@ -1,6 +1,7 @@
 import math
 import queue
 import threading
+import time
 import tkinter as tk
 
 import rclpy
@@ -32,6 +33,7 @@ class TargetGui(Node):
             'state_topic', '/shoot_belt/manual_current_state')
         self.declare_parameter(
             'operation_state_topic', '/shoot_belt/operation_state')
+        self.declare_parameter('operation_state_timeout_sec', 1.0)
         self.declare_parameter('reload_execute_action_name', '/reload/execute')
         self.declare_parameter(
             'reload_reset_origin_action_name', '/reload/reset_origin')
@@ -45,6 +47,13 @@ class TargetGui(Node):
         self.state_topic = str(self.get_parameter('state_topic').value)
         self.operation_state_topic = str(
             self.get_parameter('operation_state_topic').value)
+        self.operation_state_timeout_sec = float(
+            self.get_parameter('operation_state_timeout_sec').value)
+        if (not math.isfinite(self.operation_state_timeout_sec) or
+                self.operation_state_timeout_sec <= 0.0):
+            raise ValueError('operation_state_timeout_sec must be finite and > 0')
+        self.last_operation_state_time = None
+        self.operation_state_stale = True
         self.reload_execute_action_name = str(
             self.get_parameter('reload_execute_action_name').value)
         self.reload_reset_origin_action_name = str(
@@ -281,7 +290,7 @@ class TargetGui(Node):
         self.current_label.grid(
             row=0, column=0, sticky='nsew', padx=(12, 6), pady=8)
 
-        self.operation_state_var = tk.StringVar(value='--')
+        self.operation_state_var = tk.StringVar(value='NO LINK')
         self.operation_state_label = tk.Label(
             self.footer,
             textvariable=self.operation_state_var,
@@ -304,6 +313,7 @@ class TargetGui(Node):
             f'reset_origin_service={self.reset_origin_service_name}, '
             f'state_topic={self.state_topic}, '
             f'operation_state_topic={self.operation_state_topic}, '
+            f'operation_state_timeout={self.operation_state_timeout_sec:.2f}s, '
             f'reload_execute_action={self.reload_execute_action_name}, '
             f'reload_reset_action={self.reload_reset_origin_action_name}, '
             f'reload_ready_topic={self.reload_ready_topic}')
@@ -313,7 +323,11 @@ class TargetGui(Node):
             self.event_queue.put(('current_state', float(message.data)))
 
     def _on_operation_state(self, message):
-        if message.data in (0, 1, 2, 3, 4, 5):
+        # shoot_belt publishes all seven states (0..6) periodically with
+        # transient-local durability. Record receipt time independently from
+        # Tk event processing so a stalled GUI loop cannot refresh stale data.
+        if message.data in (0, 1, 2, 3, 4, 5, 6):
+            self.last_operation_state_time = time.monotonic()
             self.event_queue.put(('operation_state', int(message.data)))
 
     def _on_reload_ready(self, message):
@@ -327,12 +341,14 @@ class TargetGui(Node):
             3: ('CANCELLED', '#e0b45b', 36),
             4: ('RESETTING', '#e0b45b', 36),
             5: ('RESET FAILED', '#e45b5b', 32),
+            6: ('RESET REQUIRED', '#e0b45b', 30),
         }
         if state not in state_display:
             return
 
         text, color, font_size = state_display[state]
         self.operation_state = state
+        self.operation_state_stale = False
         self.operation_state_var.set(text)
         self.operation_state_label.configure(
             fg=color, font=('Sans', font_size, 'bold'))
@@ -360,9 +376,13 @@ class TargetGui(Node):
     def _update_reset_button_state(self):
         retry_reload_only = (
             self.reload_reset_retry_needed and self.operation_state == 2)
-        reset_allowed = self.operation_state in (0, 3, 5) or retry_reload_only
-        enabled = (reset_allowed and not self.reset_request_in_flight and
-                   not self.reload_request_in_flight)
+        reset_allowed = (
+            self.operation_state in (0, 3, 5, 6) or retry_reload_only)
+        enabled = (
+            not self.operation_state_stale and
+            reset_allowed and
+            not self.reset_request_in_flight and
+            not self.reload_request_in_flight)
         self.reset_button.configure(
             state=tk.NORMAL if enabled else tk.DISABLED)
 
@@ -428,8 +448,10 @@ class TargetGui(Node):
         """Initialize both origins, retrying only reload if shoot reset already succeeded."""
         retry_reload_only = (
             self.reload_reset_retry_needed and self.operation_state == 2)
-        if (self.reset_request_in_flight or self.reload_request_in_flight or
-                (self.operation_state not in (0, 3, 5) and not retry_reload_only)):
+        reset_allowed = self.operation_state in (0, 3, 5, 6)
+        if (self.operation_state_stale or self.reset_request_in_flight or
+                self.reload_request_in_flight or
+                (not reset_allowed and not retry_reload_only)):
             return
 
         self._cancel_reset_status_timer()
@@ -715,11 +737,38 @@ class TargetGui(Node):
         except queue.Empty:
             pass
 
+        self._check_operation_state_timeout()
         self.root.after(50, self._process_ros_events)
+
+    def _check_operation_state_timeout(self):
+        if self.operation_state_stale or self.last_operation_state_time is None:
+            return
+        elapsed = time.monotonic() - self.last_operation_state_time
+        if elapsed <= self.operation_state_timeout_sec:
+            return
+
+        # A cached transient-local value is not proof that the controller is
+        # still alive. Treat a silent state publisher as unknown, not ERROR:
+        # ERROR would incorrectly enable the physical RESET operation.
+        self.operation_state_stale = True
+        self.operation_state = None
+        self.reload_ready = False
+        self.operation_state_var.set('NO LINK')
+        self.operation_state_label.configure(
+            fg='#9aa0a6', font=('Sans', 36, 'bold'))
+        self.get_logger().error(
+            'shoot_belt operation-state updates timed out; '
+            'RESET and manual controls are disabled until state updates resume')
+        self._update_reset_button_state()
+        self._update_operation_buttons_state()
+        self._update_reload_button_state()
 
     def _update_operation_buttons_state(self):
         # RESETTING has priority over a manual-service completion event.
+        # Unknown/stale state is not treated as an available operating state.
         enabled = (
+            not self.operation_state_stale and
+            self.operation_state is not None and
             not self.request_in_flight and
             not self.reset_request_in_flight and
             self.operation_state != 4

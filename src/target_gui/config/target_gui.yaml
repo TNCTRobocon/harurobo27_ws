@@ -15,6 +15,10 @@ target_gui:
     # 射出Actionの受付状態を受信するトピック名。
     operation_state_topic: /shoot_belt/operation_state
 
+    # operation_stateの更新が途絶えた場合にNO LINKとし、RESET等を無効化する時間 [秒]。
+    # shoot_beltは100 ms周期で状態をpublishする。
+    operation_state_timeout_sec: 1.0
+
     # reload action servers and their latched one-shot permission state.
     reload_execute_action_name: /reload/execute
     reload_reset_origin_action_name: /reload/reset_origin

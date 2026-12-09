@@ -11,12 +11,12 @@
 - 右上の「UP」ボタン：現在の指令値を YAML の増減幅だけ増加
 - 右列下側の「DOWN」ボタン：現在の指令値を YAML の増減幅だけ減少
 - 中央列上側の「ブレーキ」ボタン：`/shoot_belt/stop` (`std_msgs/msg/Empty`) をpublishし、shoot_beltの既存停止処理でブレーキモード3・電流指令0 Aを要求
-- 中央列下側の「リセット」ボタン：`/shoot_belt/reset_origin` (`std_srvs/srv/Trigger`) を呼び出し、ブレーキ・停止確認後に原点初期化。処理中はボタンを無効化し、完了結果をログに表示
-- 画面下部全幅：左半分に現在の射出電流設定値、右半分に射出Action受付状態 `ERROR` / `WAIT` / `OK` を大きく表示
+- 中央列下側の「リセット」ボタン：/shoot_belt/reset_origin (std_srvs/srv/Trigger) と /reload/reset_origin Actionを実行。shoot_beltの原点復帰・停止確認・0x140リセット・位置制御2への復帰と、reload側の初期化が両方完了した場合に完了表示。RESET_REQUIRED / ERROR / CANCELLED / RESET_FAILEDで有効、RUNNING / READY / RESETTINGでは無効
+- 画面下部全幅：左半分に現在の射出電流設定値、右半分にshoot_beltの状態（ERROR / WAIT / OK / CANCELLED / RESETTING / RESET FAILED / RESET REQUIRED / NO LINK）を表示
 
-状態表示は `shoot_belt` の `/shoot_belt/operation_state` (`std_msgs/msg/UInt8`) を使用します。状態通知が `operation_state_timeout_sec` 秒以上途絶えた場合は、古い状態を残さず `ERROR` を表示します。
+状態表示は shoot_belt の /shoot_belt/operation_state (std_msgs/msg/UInt8) を使用します。状態コードは0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIREDです。RESETは0 / 3 / 5 / 6でのみ有効です。1 / 2 / 4では無効で、特にRESETTING中はshoot_belt側の原点復帰完了または失敗状態へ遷移するまで押せません。状態通知が operation_state_timeout_sec 秒以上途絶えた場合は NO LINK を表示し、RESET・電流設定・RELOADを無効化します。
 
-表示値は実測電流ではなく、次回の射出に使う設定値です。電流設定ボタンは設定値だけを変更し、モーターへの指令を送信しません。一方、「ブレーキ」「リセット」はshoot_beltへ独立したROS命令を送信します。原点初期化中は射出Actionの受付状態がERRORとなり、初期化成功後に通常の受付判定へ戻ります。
+表示値は実測電流ではなく、次回の射出に使う設定値です。電流設定ボタンは設定値だけを変更し、モーターへの指令を送信しません。一方、「ブレーキ」「リセット」はshoot_beltへ独立したROS命令を送信します。原点初期化中はshoot_beltの状態がRESETTING (4) となり、初期化成功後はREADY (2)、失敗後はRESET_FAILED (5) に遷移します。起動直後はRESET_REQUIRED (6) となり、GUIからRESETを実行できます。
 
 ## 起動
 
