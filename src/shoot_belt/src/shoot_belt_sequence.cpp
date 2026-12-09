@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -10,9 +11,11 @@
 #include <string>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 #include "shoot_belt/msg/shoot_belt_command.hpp"
 #include "shoot_belt/operation_state.hpp"
+#include "shoot_belt/origin_return.hpp"
 #include "shoot_belt/srv/manual_current.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
@@ -61,7 +64,19 @@ public:
     position_stable_time_sec_ = declare_parameter<double>("position_stable_time_sec", 0.1);
     position_return_timeout_sec_ = declare_parameter<double>("position_return_timeout_sec", 5.0);
     origin_return_interval_mm_ = declare_parameter<double>("origin_return_interval_mm", 1125.0);
-    origin_reset_timeout_sec_ = declare_parameter<double>("origin_reset_timeout_sec", 0.5);
+    origin_return_velocity_rad_s_ =
+      declare_parameter<double>("origin_return_velocity_rad_s", 15.0);
+    origin_return_position_stable_time_sec_ =
+      declare_parameter<double>("origin_return_position_stable_time_sec", 0.1);
+    origin_return_position_tolerance_mm_ =
+      declare_parameter<double>("origin_return_position_tolerance_mm", 3.0);
+    origin_reverse_motion_threshold_mm_ =
+      declare_parameter<double>("origin_reverse_motion_threshold_mm", 0.1);
+    origin_approach_timeout_sec_ =
+      declare_parameter<double>("origin_approach_timeout_sec", 15.0);
+    origin_return_timeout_sec_ =
+      declare_parameter<double>("origin_return_timeout_sec", 15.0);
+    origin_reset_timeout_sec_ = declare_parameter<double>("origin_reset_timeout_sec", 15.0);
     origin_reset_retry_interval_sec_ =
       declare_parameter<double>("origin_reset_retry_interval_sec", 0.1);
 
@@ -233,6 +248,8 @@ private:
     MODE_MISMATCH,
     ACCELERATION_TIMEOUT,
     POSITION_RETURN_TIMEOUT,
+    ORIGIN_APPROACH_TIMEOUT,
+    ORIGIN_RETURN_TIMEOUT,
     ORIGIN_RESET_TIMEOUT,
     BRAKE_TIMEOUT,
     SHUTDOWN,
@@ -284,11 +301,24 @@ private:
     }
     if (!finite(shoot_current_a_) || !finite(max_acceleration_distance_mm_) ||
       max_acceleration_distance_mm_ <= 0.0 ||
-      !finite(origin_return_interval_mm_) || origin_return_interval_mm_ <= 0.0)
+      !finite(origin_return_interval_mm_) || origin_return_interval_mm_ <= 0.0 ||
+      max_acceleration_distance_mm_ >= origin_return_interval_mm_)
     {
       throw std::invalid_argument(
-        "Current, max_acceleration_distance_mm and origin_return_interval_mm must be finite; "
-        "distances must be positive");
+        "Current and origin distances must be finite and positive; "
+        "max_acceleration_distance_mm must be smaller than origin_return_interval_mm");
+    }
+    if (!finite(origin_return_velocity_rad_s_) || origin_return_velocity_rad_s_ <= 0.0 ||
+      !finite(origin_return_position_stable_time_sec_) ||
+      origin_return_position_stable_time_sec_ <= 0.0 ||
+      !finite(origin_return_position_tolerance_mm_) ||
+      origin_return_position_tolerance_mm_ <= 0.0 ||
+      !finite(origin_reverse_motion_threshold_mm_) ||
+      origin_reverse_motion_threshold_mm_ <= 0.0 ||
+      origin_reverse_motion_threshold_mm_ > origin_return_position_tolerance_mm_)
+    {
+      throw std::invalid_argument(
+        "Origin-return velocity and position-stability parameters are invalid");
     }
     if (!finite(manual_fixed_bucket_current_a_) ||
       !finite(manual_bucket_1_current_a_) || !finite(manual_bucket_2_current_a_) ||
@@ -321,6 +351,8 @@ private:
       !finite(position_tolerance_mm_) || position_tolerance_mm_ <= 0.0 ||
       !finite(position_stable_time_sec_) || position_stable_time_sec_ < 0.0 ||
       !finite(position_return_timeout_sec_) || position_return_timeout_sec_ <= 0.0 ||
+      !finite(origin_approach_timeout_sec_) || origin_approach_timeout_sec_ <= 0.0 ||
+      !finite(origin_return_timeout_sec_) || origin_return_timeout_sec_ <= 0.0 ||
       !finite(origin_reset_timeout_sec_) || origin_reset_timeout_sec_ <= 0.0 ||
       !finite(origin_reset_retry_interval_sec_) || origin_reset_retry_interval_sec_ <= 0.0 ||
       !finite(brake_velocity_threshold_rad_s_) || brake_velocity_threshold_rad_s_ < 0.0 ||
@@ -865,10 +897,16 @@ private:
     return publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_CURRENT, ampere);
   }
 
-  // Position commands use millimeters throughout the ROS 2 <-> STM32 protocol.
+  // Position commands use millimeters; velocity commands use rad/s.
   void publishPosition(float position_mm)
   {
     publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_POSITION, position_mm);
+  }
+
+  bool publishVelocity(float velocity_rad_s)
+  {
+    return publishCommand(
+      shoot_belt::msg::ShootBeltCommand::COMMAND_VELOCITY, velocity_rad_s);
   }
 
   bool publishMode(uint8_t mode)
@@ -876,9 +914,9 @@ private:
     return publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_MODE, static_cast<float>(mode));
   }
 
-  void publishOriginReset()
+  bool publishOriginReset()
   {
-    publishCommand(
+    return publishCommand(
       shoot_belt::msg::ShootBeltCommand::COMMAND_ORIGIN_RESET, 1.0F);
   }
 
@@ -1076,6 +1114,7 @@ private:
   bool waitForStartupPositionStable(
     float target_position,
     uint8_t expected_mode,
+    const std::shared_ptr<GoalHandle> & goal_handle,
     Interrupt & reason)
   {
     const auto deadline = Clock::now() +
@@ -1085,7 +1124,12 @@ private:
     bool inside_tolerance = false;
 
     while (rclcpp::ok() && Clock::now() < deadline) {
-      if (!startupCanContinue(reason)) {
+      if (goal_handle) {
+        reason = detectInterrupt(goal_handle);
+        if (reason != Interrupt::NONE) {
+          return false;
+        }
+      } else if (!startupCanContinue(reason)) {
         return false;
       }
       const auto feedback = getFeedbackSnapshot();
@@ -1099,6 +1143,10 @@ private:
       }
 
       publishPosition(target_position);
+      if (goal_handle) {
+        sendActionFeedback(
+          goal_handle, 7U, 0.97F, "Holding reset origin in position mode");
+      }
       if (feedback.position_time != last_position_time) {
         last_position_time = feedback.position_time;
         const double error_mm = std::abs(
@@ -1191,7 +1239,10 @@ private:
       const auto now = Clock::now();
       if (!inside_tolerance && now >= next_reset_request_time) {
         reset_request_time = now;
-        publishOriginReset();
+        if (!publishOriginReset()) {
+          reason = Interrupt::INTERNAL_ERROR;
+          return false;
+        }
         ++retry_count;
         next_reset_request_time = reset_request_time + retry_interval;
       }
@@ -1206,58 +1257,6 @@ private:
     }
 
     reason = rclcpp::ok() ? Interrupt::ORIGIN_RESET_TIMEOUT : Interrupt::SHUTDOWN;
-    return false;
-  }
-
-  bool waitForPositionTarget(
-    const std::shared_ptr<GoalHandle> & goal_handle,
-    float target_position,
-    const std::string & description,
-    Interrupt & reason)
-  {
-    const auto deadline = Clock::now() +
-      std::chrono::duration<double>(position_return_timeout_sec_);
-    TimePoint stable_start{};
-    bool inside_tolerance = false;
-
-    while (rclcpp::ok()) {
-      reason = detectInterrupt(goal_handle);
-      if (reason != Interrupt::NONE) {
-        return false;
-      }
-      if (Clock::now() >= deadline) {
-        reason = Interrupt::POSITION_RETURN_TIMEOUT;
-        return false;
-      }
-
-      const auto feedback = getFeedbackSnapshot();
-      if (feedback.mode != 2U) {
-        reason = Interrupt::MODE_MISMATCH;
-        return false;
-      }
-      const double error_mm = std::abs(
-        static_cast<double>(feedback.position) - static_cast<double>(target_position));
-      publishPosition(target_position);
-      sendActionFeedback(
-        goal_handle, 5U, 0.88F,
-        description + "; absolute error=" + std::to_string(error_mm) + " mm");
-
-      if (error_mm <= position_tolerance_mm_) {
-        if (!inside_tolerance) {
-          stable_start = Clock::now();
-          inside_tolerance = true;
-        } else if (Clock::now() - stable_start >=
-          std::chrono::duration<double>(position_stable_time_sec_))
-        {
-          reason = Interrupt::NONE;
-          return true;
-        }
-      } else {
-        inside_tolerance = false;
-      }
-      std::this_thread::sleep_for(control_period_);
-    }
-    reason = Interrupt::SHUTDOWN;
     return false;
   }
 
@@ -1342,6 +1341,330 @@ private:
     return false;
   }
 
+  bool checkOriginReturnSafety(
+    const std::shared_ptr<GoalHandle> & goal_handle,
+    Interrupt & reason)
+  {
+    if (goal_handle) {
+      reason = detectInterrupt(goal_handle);
+      return reason == Interrupt::NONE;
+    }
+    return startupCanContinue(reason);
+  }
+
+  void publishOriginReturnFeedback(
+    const std::shared_ptr<GoalHandle> & goal_handle,
+    uint8_t phase,
+    float progress,
+    const std::string & detail)
+  {
+    if (goal_handle) {
+      sendActionFeedback(goal_handle, phase, progress, detail);
+    }
+  }
+
+  bool commandVelocityModeAndWait(
+    float target_velocity_rad_s,
+    const std::shared_ptr<GoalHandle> & goal_handle,
+    uint8_t phase,
+    Interrupt & reason)
+  {
+    const auto deadline = Clock::now() +
+      std::chrono::duration<double>(mode_confirmation_timeout_sec_);
+
+    while (rclcpp::ok() && Clock::now() < deadline) {
+      if (!checkOriginReturnSafety(goal_handle, reason)) {
+        return false;
+      }
+
+      if (!publishVelocity(target_velocity_rad_s) || !publishMode(1U)) {
+        reason = Interrupt::INTERNAL_ERROR;
+        return false;
+      }
+
+      const auto feedback = getFeedbackSnapshot();
+      if (!feedbackIsFresh(feedback)) {
+        reason = Interrupt::FEEDBACK_TIMEOUT;
+        return false;
+      }
+      if (feedback.mode == 1U) {
+        reason = Interrupt::NONE;
+        return true;
+      }
+
+      publishOriginReturnFeedback(
+        goal_handle, phase, 0.82F,
+        "Waiting for velocity-control mode feedback");
+      std::this_thread::sleep_for(control_period_);
+    }
+
+    reason = rclcpp::ok() ? Interrupt::MODE_TIMEOUT : Interrupt::SHUTDOWN;
+    return false;
+  }
+
+  bool performOriginReturnAndReset(
+    const std::shared_ptr<GoalHandle> & goal_handle,
+    uint8_t phase,
+    Interrupt & reason)
+  {
+    auto feedback = getFeedbackSnapshot();
+    if (!feedbackIsFresh(feedback)) {
+      reason = Interrupt::FEEDBACK_TIMEOUT;
+      return false;
+    }
+
+    shoot_belt::OriginReturnWindow window;
+    try {
+      window = shoot_belt::selectOriginReturnWindow(
+        static_cast<double>(feedback.position),
+        origin_return_interval_mm_,
+        max_acceleration_distance_mm_);
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(get_logger(), "Cannot select origin-return window: %s", e.what());
+      reason = Interrupt::INTERNAL_ERROR;
+      return false;
+    }
+
+    const auto in_window = [&window](double position_mm) {
+        return position_mm >= window.lower_mm && position_mm <= window.upper_mm;
+      };
+    const bool already_in_window = in_window(static_cast<double>(feedback.position));
+    const float forward_velocity = static_cast<float>(origin_return_velocity_rad_s_);
+    const float reverse_velocity = -forward_velocity;
+    const auto approach_deadline = Clock::now() +
+      std::chrono::duration<double>(origin_approach_timeout_sec_);
+
+    RCLCPP_INFO(
+      get_logger(),
+      "Origin-return window selected: current=%.3f mm, window=[%.3f, %.3f] mm, "
+      "interval=%.3f mm, width=%.3f mm",
+      feedback.position, window.lower_mm, window.upper_mm,
+      origin_return_interval_mm_, max_acceleration_distance_mm_);
+
+    // If the current position is already inside a valid window, command reverse
+    // directly. Otherwise, move in the positive direction until a window is entered.
+    const float initial_velocity = already_in_window ?
+      reverse_velocity : forward_velocity;
+    if (!commandVelocityModeAndWait(initial_velocity, goal_handle, phase, reason)) {
+      return false;
+    }
+
+    bool window_reached = already_in_window;
+    while (!window_reached && rclcpp::ok()) {
+      if (!checkOriginReturnSafety(goal_handle, reason)) {
+        return false;
+      }
+      if (Clock::now() >= approach_deadline) {
+        reason = Interrupt::ORIGIN_APPROACH_TIMEOUT;
+        return false;
+      }
+
+      feedback = getFeedbackSnapshot();
+      if (!feedbackIsFresh(feedback)) {
+        reason = Interrupt::FEEDBACK_TIMEOUT;
+        return false;
+      }
+      if (feedback.mode != 1U) {
+        reason = Interrupt::MODE_MISMATCH;
+        return false;
+      }
+
+      const double position_mm = static_cast<double>(feedback.position);
+      if (position_mm > window.upper_mm) {
+        try {
+          window = shoot_belt::selectOriginReturnWindow(
+            position_mm, origin_return_interval_mm_, max_acceleration_distance_mm_);
+        } catch (const std::exception & e) {
+          RCLCPP_ERROR(get_logger(), "Cannot advance origin-return window: %s", e.what());
+          reason = Interrupt::INTERNAL_ERROR;
+          return false;
+        }
+        RCLCPP_INFO(
+          get_logger(),
+          "Forward motion passed a window; selecting next window [%.3f, %.3f] mm",
+          window.lower_mm, window.upper_mm);
+      }
+
+      window_reached = in_window(position_mm);
+      if (!window_reached) {
+        if (!publishVelocity(forward_velocity)) {
+          reason = Interrupt::INTERNAL_ERROR;
+          return false;
+        }
+        publishOriginReturnFeedback(
+          goal_handle, phase, 0.84F,
+          "Moving forward at +" + std::to_string(forward_velocity) +
+          " rad/s; target window=[" + std::to_string(window.lower_mm) +
+          ", " + std::to_string(window.upper_mm) + "] mm");
+        std::this_thread::sleep_for(control_period_);
+      }
+    }
+
+    if (!rclcpp::ok()) {
+      reason = Interrupt::SHUTDOWN;
+      return false;
+    }
+
+    // Start the reverse-position stability window only after observing actual
+    // reverse movement; this prevents the command/actuator response delay from
+    // being mistaken for a stationary condition.
+    feedback = getFeedbackSnapshot();
+    if (!feedbackIsFresh(feedback) || feedback.mode != 1U) {
+      reason = feedbackIsFresh(feedback) ?
+        Interrupt::MODE_MISMATCH : Interrupt::FEEDBACK_TIMEOUT;
+      return false;
+    }
+    const double reverse_start_position_mm = static_cast<double>(feedback.position);
+    TimePoint last_position_time = feedback.position_time;
+    if (!publishVelocity(reverse_velocity)) {
+      reason = Interrupt::INTERNAL_ERROR;
+      return false;
+    }
+
+    const auto return_deadline = Clock::now() +
+      std::chrono::duration<double>(origin_return_timeout_sec_);
+    const auto stable_duration =
+      std::chrono::duration<double>(origin_return_position_stable_time_sec_);
+    std::deque<std::pair<TimePoint, double>> recent_positions;
+    bool reverse_motion_detected = false;
+    bool position_stable = false;
+
+    while (rclcpp::ok() && Clock::now() < return_deadline) {
+      if (!checkOriginReturnSafety(goal_handle, reason)) {
+        return false;
+      }
+
+      feedback = getFeedbackSnapshot();
+      if (!feedbackIsFresh(feedback)) {
+        reason = Interrupt::FEEDBACK_TIMEOUT;
+        return false;
+      }
+      if (feedback.mode != 1U) {
+        reason = Interrupt::MODE_MISMATCH;
+        return false;
+      }
+
+      if (feedback.position_time != last_position_time) {
+        last_position_time = feedback.position_time;
+        const double position_mm = static_cast<double>(feedback.position);
+
+        if (position_mm <=
+          reverse_start_position_mm - origin_reverse_motion_threshold_mm_)
+        {
+          reverse_motion_detected = true;
+        }
+
+        recent_positions.emplace_back(feedback.position_time, position_mm);
+        while (!recent_positions.empty() &&
+          (feedback.position_time - recent_positions.front().first) > stable_duration)
+        {
+          recent_positions.pop_front();
+        }
+
+        if (reverse_motion_detected && recent_positions.size() >= 2U &&
+          (recent_positions.back().first - recent_positions.front().first) >= stable_duration)
+        {
+          double min_position = std::numeric_limits<double>::infinity();
+          double max_position = -std::numeric_limits<double>::infinity();
+          for (const auto & sample : recent_positions) {
+            min_position = std::min(min_position, sample.second);
+            max_position = std::max(max_position, sample.second);
+          }
+
+          const double position_range_mm = max_position - min_position;
+          if (position_range_mm <= origin_return_position_tolerance_mm_) {
+            position_stable = true;
+            RCLCPP_INFO(
+              get_logger(),
+              "Origin return stopped: position range %.3f mm over %.3f s "
+              "(tolerance %.3f mm)",
+              position_range_mm, origin_return_position_stable_time_sec_,
+              origin_return_position_tolerance_mm_);
+            break;
+          }
+        }
+      }
+
+      if (!publishVelocity(reverse_velocity)) {
+        reason = Interrupt::INTERNAL_ERROR;
+        return false;
+      }
+      publishOriginReturnFeedback(
+        goal_handle, static_cast<uint8_t>(phase + 1U), 0.90F,
+        "Returning at " + std::to_string(reverse_velocity) +
+        " rad/s; waiting for position stability");
+      std::this_thread::sleep_for(control_period_);
+    }
+
+    if (!position_stable) {
+      reason = rclcpp::ok() ? Interrupt::ORIGIN_RETURN_TIMEOUT : Interrupt::SHUTDOWN;
+      return false;
+    }
+
+    // Stop velocity motion, verify brake mode and the existing 0x210 velocity
+    // feedback, then reset the coordinate origin and hold 0 mm in position mode.
+    if (!publishVelocity(0.0F) || !publishCurrent(0.0F)) {
+      reason = Interrupt::INTERNAL_ERROR;
+      return false;
+    }
+
+    const bool brake_mode_confirmed = goal_handle ?
+      commandModeAndWait(3U, false, 0.0F, goal_handle,
+        static_cast<uint8_t>(phase + 2U), reason) :
+      startupCommandModeAndWait(3U, false, 0.0F, reason);
+    if (!brake_mode_confirmed) {
+      return false;
+    }
+    if (!waitForBrakeVelocity(
+        goal_handle, static_cast<uint8_t>(phase + 2U), reason))
+    {
+      return false;
+    }
+
+    // Preload a zero target while braking so position mode cannot reuse a stale target.
+    publishPosition(0.0F);
+    const auto preload_deadline = Clock::now() + control_period_;
+    while (rclcpp::ok() && Clock::now() < preload_deadline) {
+      if (!checkOriginReturnSafety(goal_handle, reason)) {
+        return false;
+      }
+      feedback = getFeedbackSnapshot();
+      if (!feedbackIsFresh(feedback) || feedback.mode != 3U) {
+        reason = feedbackIsFresh(feedback) ?
+          Interrupt::MODE_MISMATCH : Interrupt::FEEDBACK_TIMEOUT;
+        return false;
+      }
+      publishMode(3U);
+      std::this_thread::sleep_for(control_period_);
+    }
+
+    const auto reset_request_time = Clock::now();
+    if (!publishOriginReset()) {
+      reason = Interrupt::INTERNAL_ERROR;
+      return false;
+    }
+    if (!waitForOriginResetFeedback(goal_handle, reset_request_time, reason)) {
+      return false;
+    }
+
+    const bool position_mode_confirmed = goal_handle ?
+      commandModeAndWait(2U, true, 0.0F, goal_handle,
+        static_cast<uint8_t>(phase + 3U), reason) :
+      startupCommandModeAndWait(2U, true, 0.0F, reason);
+    if (!position_mode_confirmed) {
+      return false;
+    }
+    if (!waitForStartupPositionStable(0.0F, 2U, goal_handle, reason)) {
+      return false;
+    }
+    if (!checkOriginReturnSafety(goal_handle, reason)) {
+      return false;
+    }
+
+    reason = Interrupt::NONE;
+    return true;
+  }
+
   bool initializeOrigin(std::string & failure_reason)
   {
     Interrupt reason = Interrupt::NONE;
@@ -1372,44 +1695,14 @@ private:
         throw reason;
       }
 
-      // Preload the post-reset target while brake mode is active, avoiding a
-      // stale position target after the STM32 coordinate is reset.
-      publishPosition(0.0F);
-      const auto target_preload_deadline = Clock::now() + control_period_;
-      while (rclcpp::ok() && Clock::now() < target_preload_deadline) {
-        if (!startupCanContinue(reason)) {
-          throw reason;
-        }
-        const auto feedback = getFeedbackSnapshot();
-        if (!feedbackIsFresh(feedback) || feedback.mode != 3U) {
-          reason = feedbackIsFresh(feedback) ?
-            Interrupt::MODE_MISMATCH : Interrupt::FEEDBACK_TIMEOUT;
-          throw reason;
-        }
-        publishMode(3U);
-        std::this_thread::sleep_for(control_period_);
-      }
-
-      const auto reset_request_time = Clock::now();
-      publishOriginReset();
-      if (!waitForOriginResetFeedback(nullptr, reset_request_time, reason)) {
-        throw reason;
-      }
-
-      if (!startupCommandModeAndWait(2U, true, 0.0F, reason)) {
-        throw reason;
-      }
-      if (!waitForStartupPositionStable(0.0F, 2U, reason)) {
-        throw reason;
-      }
-      if (!startupCanContinue(reason)) {
+      if (!performOriginReturnAndReset(nullptr, 5U, reason)) {
         throw reason;
       }
 
       initialization_complete_.store(true);
       RCLCPP_INFO(
         get_logger(),
-        "Origin initialization complete; holding 0 mm in position mode");
+        "Origin initialization complete after velocity-based return; holding 0 mm in position mode");
       failure_reason.clear();
       return true;
     } catch (Interrupt caught) {
@@ -1511,75 +1804,7 @@ private:
         throw reason;
       }
 
-      // After braking, select the smallest interval multiple that is >= the
-      // latest position feedback. The selected target remains fixed for this Action.
-      const auto return_start_feedback = getFeedbackSnapshot();
-      if (!feedbackIsFresh(return_start_feedback)) {
-        throw Interrupt::FEEDBACK_TIMEOUT;
-      }
-
-      const double current_position_mm =
-        static_cast<double>(return_start_feedback.position);
-      double target_multiple = std::ceil(
-        current_position_mm / origin_return_interval_mm_);
-      double target_position_mm = target_multiple * origin_return_interval_mm_;
-
-      if (!std::isfinite(target_multiple) || !std::isfinite(target_position_mm)) {
-        throw Interrupt::INTERNAL_ERROR;
-      }
-
-      // Guard against floating-point rounding producing a target just below
-      // the current position, including after conversion to the float CAN payload.
-      if (target_position_mm < current_position_mm) {
-        target_multiple += 1.0;
-        target_position_mm = target_multiple * origin_return_interval_mm_;
-      }
-      if (!std::isfinite(target_position_mm) ||
-        target_position_mm > static_cast<double>(std::numeric_limits<float>::max()) ||
-        target_position_mm < -static_cast<double>(std::numeric_limits<float>::max()))
-      {
-        throw Interrupt::INTERNAL_ERROR;
-      }
-
-      float origin_target = static_cast<float>(target_position_mm);
-      if (static_cast<double>(origin_target) < current_position_mm) {
-        target_multiple += 1.0;
-        target_position_mm = target_multiple * origin_return_interval_mm_;
-        if (!std::isfinite(target_position_mm) ||
-          target_position_mm > static_cast<double>(std::numeric_limits<float>::max()) ||
-          target_position_mm < -static_cast<double>(std::numeric_limits<float>::max()))
-        {
-          throw Interrupt::INTERNAL_ERROR;
-        }
-        origin_target = static_cast<float>(target_position_mm);
-      }
-      if (!std::isfinite(origin_target) ||
-        static_cast<double>(origin_target) < current_position_mm)
-      {
-        throw Interrupt::INTERNAL_ERROR;
-      }
-
-      RCLCPP_INFO(
-        get_logger(),
-        "Origin return target selected: current=%.3f mm, interval=%.3f mm, target=%.3f mm",
-        current_position_mm, origin_return_interval_mm_, origin_target);
-      sendActionFeedback(
-        goal_handle, 5U, 0.8F,
-        "Returning to the next interval multiple: " + std::to_string(origin_target) + " mm");
-
-      publishPosition(origin_target);
-      if (!waitWithSafetyChecks(
-          static_cast<double>(control_period_ms_) / 1000.0,
-          5U, goal_handle, reason, false, 3))
-      {
-        throw reason;
-      }
-      if (!commandModeAndWait(2U, true, origin_target, goal_handle, 5U, reason)) {
-        throw reason;
-      }
-      if (!waitForPositionTarget(
-          goal_handle, origin_target, "Holding calculated interval-multiple position", reason))
-      {
+      if (!performOriginReturnAndReset(goal_handle, 5U, reason)) {
         throw reason;
       }
 
@@ -1588,18 +1813,18 @@ private:
         throw reason;
       }
       result->success = true;
-      result->final_state = 5U;  // Completed; position mode holds the calculated target.
+      result->final_state = 5U;
       result->error_code = 0U;
       result->failed_actuator.clear();
       result->reason =
-        "Completed; calculated interval-multiple position reached and held without origin reset";
+        "Completed; velocity-based origin return stopped, origin reset to 0 mm, "
+        "and position mode is holding 0 mm";
       goal_handle->succeed(result);
       publishTimingEvent(goal_handle, "server_result_transition_completed");
       action_succeeded = true;
       RCLCPP_INFO(
         get_logger(),
-        "Action completed; holding %.3f mm in position mode (origin unchanged)",
-        origin_target);
+        "Action completed; origin reset to 0 mm and held in position mode");
     } catch (Interrupt caught) {
       reason = caught;
     } catch (const std::exception & e) {
@@ -1660,6 +1885,8 @@ private:
       case Interrupt::ACCELERATION_TIMEOUT: return 6U;
       case Interrupt::POSITION_RETURN_TIMEOUT: return 7U;
       case Interrupt::ORIGIN_RESET_TIMEOUT: return 12U;
+      case Interrupt::ORIGIN_APPROACH_TIMEOUT: return 14U;
+      case Interrupt::ORIGIN_RETURN_TIMEOUT: return 15U;
       case Interrupt::BRAKE_TIMEOUT: return 13U;
       case Interrupt::SHUTDOWN: return 8U;
       case Interrupt::INTERNAL_ERROR: return 9U;
@@ -1682,6 +1909,8 @@ private:
       case Interrupt::MODE_MISMATCH: return "Unexpected control-mode feedback during active phase";
       case Interrupt::ACCELERATION_TIMEOUT: return "Maximum acceleration distance was not reached in time";
       case Interrupt::POSITION_RETURN_TIMEOUT: return "Position target / origin hold timed out";
+      case Interrupt::ORIGIN_APPROACH_TIMEOUT: return "Positive-velocity approach did not reach an origin-return window before timeout";
+      case Interrupt::ORIGIN_RETURN_TIMEOUT: return "Reverse-velocity return did not reach the position-stability condition before timeout";
       case Interrupt::ORIGIN_RESET_TIMEOUT: return "Origin reset was not confirmed by fresh 0 mm position feedback";
       case Interrupt::BRAKE_TIMEOUT: return "Motor velocity did not reach the stop threshold before brake timeout";
       case Interrupt::SHUTDOWN: return "ROS shutdown requested";
@@ -1709,6 +1938,12 @@ private:
   double position_stable_time_sec_{0.1};
   double position_return_timeout_sec_{5.0};
   double origin_return_interval_mm_{1125.0};
+  double origin_return_velocity_rad_s_{15.0};
+  double origin_return_position_stable_time_sec_{0.1};
+  double origin_return_position_tolerance_mm_{3.0};
+  double origin_reverse_motion_threshold_mm_{0.1};
+  double origin_approach_timeout_sec_{15.0};
+  double origin_return_timeout_sec_{15.0};
   double origin_reset_timeout_sec_{0.5};
   double origin_reset_retry_interval_sec_{0.1};
   double active_shoot_current_a_{0.0};

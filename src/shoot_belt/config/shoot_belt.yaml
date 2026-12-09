@@ -14,20 +14,38 @@ shoot_belt_sequence:
     # 射出シーケンスで許可する電流指令の上限 [A]。
     max_shoot_current_a: 50.0
 
-    # 加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
+    # 射出時は加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
+    # 原点復帰時は、各復帰窓の幅としても使用する。
     max_acceleration_distance_mm: 563.0
 
-    # 正常な射出シーケンス完了時に使用する位置目標の間隔 [mm]。
-    # ブレーキ完了後の現在位置以上となる最小の整数倍を目標位置にする。
-    # 例: 現在位置1125 mmなら1125 mm、1126 mmなら2250 mm。
-    # シーケンス完了時には原点をリセットせず、計算した位置を保持する。
+    # 原点復帰窓の基準間隔 [mm]。
+    # n * interval ～ n * interval + max_acceleration_distance_mm の窓を n>=0 で作る。
+    # 現在位置が窓の中ならその窓で反転し、窓の間なら次の窓まで正方向へ進む。
     origin_return_interval_mm: 1125.0
 
-    # 手動RESET時に原点リセットを繰り返す最大時間 [秒]。
-    # 位置フィードバックが0 mm付近で安定したら再送を停止する。射出シーケンス中には使用しない。
+    # 原点復帰時の正逆方向の角速度指令の絶対値 [rad/s]。
+    # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
+    origin_return_velocity_rad_s: 15.0
+
+    # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
+    origin_return_position_stable_time_sec: 0.1
+
+    # 上記時間内の位置フィードバック最大値－最小値の許容範囲 [mm]。
+    origin_return_position_tolerance_mm: 3.0
+
+    # 逆方向への実移動を検出するため、反転開始位置からこの距離 [mm] 以上変化することを要求する。
+    origin_reverse_motion_threshold_mm: 0.1
+
+    # 正方向へ原点復帰窓に到達するまでの最大時間 [秒]。
+    origin_approach_timeout_sec: 15.0
+
+    # 逆方向へ移動し、位置安定条件が成立するまでの最大時間 [秒]。
+    origin_return_timeout_sec: 15.0
+
+    # Action完了時・手動RESET時に、原点リセット後の0 mm位置フィードバックを確認する最大時間 [秒]。
     origin_reset_timeout_sec: 15.0
 
-    # 手動RESET時、位置が0 mm付近で確認できない場合の原点リセット再送間隔 [秒]。
+    # Action完了時・手動RESET時、位置が0 mm付近で確認できない場合の原点リセット再送間隔 [秒]。
     origin_reset_retry_interval_sec: 0.1
 
     # 異常・停止要求時に、ブレーキ指令と0 A指令を繰り返す時間 [秒]。
@@ -65,15 +83,14 @@ shoot_belt_sequence:
     # 時間内に到達しなければ異常終了し、開始位置への復帰は行わない。
     acceleration_timeout_sec: 1.5
 
-    # 通常完了時、開始位置へ戻ったと判断する位置誤差の許容値 [mm]。
+    # 原点リセット後、位置制御モード2で0 mm保持を確認する位置誤差の許容値 [mm]。
     position_tolerance_mm: 5.0
 
     # 位置誤差が position_tolerance_mm 以内に連続して収まる必要がある時間 [秒]。
-    # この時間を満たしたら通常完了とする。
+    # この時間を満たしたら原点初期化完了とする。
     position_stable_time_sec: 0.1
 
-    # 通常完了時に開始位置へ復帰する処理の最大時間 [秒]。
-    # タイムアウト時は異常として扱う。
+    # 原点リセット後、位置制御モード2で0 mm保持を確認する最大時間 [秒]。
     position_return_timeout_sec: 5.0
 
     # ===== シーケンスとCAN送受信ノード間のROS 2インターフェース =====
@@ -96,7 +113,7 @@ shoot_belt_sequence:
     # CAN受信ノードが検出した不正なフィードバックを受け取るトピック。
     feedback_fault_topic: /shoot_belt/feedback/fault
 
-    # 通常の停止要求トピック。受信するとブレーキへ切り替え、開始位置には復帰しない。
+    # 通常の停止要求トピック。受信するとブレーキへ切り替え、原点復帰シーケンスを中止する。
     stop_topic: /shoot_belt/stop
 
     # 非常停止状態を受け取るトピック (std_msgs/Bool)。

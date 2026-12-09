@@ -84,6 +84,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_operation_state test/test_operation_state.cpp)
   target_include_directories(test_operation_state PRIVATE include)
+
+  ament_add_gtest(test_origin_return test/test_origin_return.cpp)
+  target_include_directories(test_origin_return PRIVATE include)
 endif()
 
 ament_export_include_directories(include)

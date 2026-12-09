@@ -92,9 +92,10 @@ ros2 run joy joy_node
 | ID | 方向 | 内容 | DLC / encoding |
 |---|---|---|---|
 | 0x100 | 送信 | 目標電流 A | 4 bytes, float32 little-endian |
+| 0x110 | 送信 | 目標角速度 rad/s (符号付き) | 4 bytes, float32 little-endian |
 | 0x120 | 送信 | 目標位置 mm (符号付き) | 4 bytes, float32 little-endian |
 | 0x130 | 送信 | 制御モード (0=current, 1=velocity, 2=position, 3=brake) | 1 byte |
-| 0x140 | 送信 | 手動RESET時の原点リセット指令 (true = 現在位置を0 mmにリセット) | 1 byte, 0x01 |
+| 0x140 | 送信 | Action完了時・手動RESET時の原点リセット指令 (true = 現在位置を0 mmにリセット) | 1 byte, 0x01 |
 | 0x210 | 受信 | モーター速度 [rad/s] | 4 bytes, float32 little-endian (要・基板仕様照合) |
 | 0x220 | 受信 | 現在位置 mm (符号付き、直近の原点リセット基準) | 4 bytes, float32 little-endian |
 | 0x230 | 受信 | 現在の制御モード | 1 byte |
@@ -103,23 +104,25 @@ ros2 run joy joy_node
 
 ノード起動時には原点初期化を自動実行しません。起動直後はRESET_REQUIREDとし、電流指令0 A・ブレーキモード3を周期的に送信します。位置フィードバックを受信できてもREADYには遷移せず、手動RESETが成功するまで/shoot_belt/executeを受け付けません。
 
-/shoot_belt/reset_origin (std_srvs/srv/Trigger)から手動初期化を要求します。現行target_guiは状態値6=RESET_REQUIREDに未対応のため、この状態からはGUIのRESETボタンではなくROS 2サービスを直接呼び出してください。RESETはRESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから受け付け、Action実行中・非常停止中・RESET処理中は拒否します。初期化では位置・モードのフィードバック、ブレーキモードへの切り替え、速度停止を確認してから0x140に0x01を送信します。リセット後の位置フィードバックが0 mm付近で安定し、位置制御モードで0 mmを保持し、最終安全確認が成功した場合だけREADYになります。初期化失敗・停止要求・非常停止・フィードバック異常時はブレーキモード3と0 Aを維持し、再度の手動RESETが必要です。原点はRESETを実行した時点の物理的位置に設定され、機構を物理的に移動させる原点探索は行いません。
+/shoot_belt/reset_origin (std_srvs/srv/Trigger)から手動初期化を要求します。RESETはRESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから受け付け、Action実行中・非常停止中・RESET処理中は拒否します。現行target_guiは状態値6=RESET_REQUIREDに未対応のため、起動直後の状態からはGUIのRESETボタンではなくROS 2サービスを直接呼び出してください。コマンドは ros2 service call /shoot_belt/reset_origin std_srvs/srv/Trigger "{}" です。Action正常完了時と手動RESET時は、どちらも同じ速度制御による原点復帰を実行します。
 
-通常のシーケンス:
+通常のActionでは、最初に位置・モードのフィードバックを確認し、電流制御モード0でYAML指定の電流を指令します。開始位置からの移動距離が max_acceleration_distance_mm に達したら電流を0 Aにし、ブレーキモード3へ切り替えて0x210の速度フィードバックで停止を確認します。その後、以下の速度制御による原点復帰へ進みます。手動RESETでは射出加速を行わず、最初にブレーキモード3と0x210で停止を確認してから、同じ原点復帰へ進みます。
 
-1. 現在位置・制御モードのフィードバックが新鮮か確認し、加速開始位置を保存。
-2. 電流指令を0 Aにして電流制御モード0へ切り替え、モードフィードバックを確認。
-3. YAML指定の一定電流で加速し、開始位置からの移動距離が max_acceleration_distance_mm に達するまで加速。
-4. 電流指令を0 Aにしてブレーキモード3へ切り替え、速度ID 0x210がしきい値以下で安定するまで待つ。速度が更新されない場合は異常、最大待機時間を超えた場合は異常終了。
-5. ブレーキ完了後の最新位置フィードバックを取得し、現在位置以上となる最小の origin_return_interval_mm の整数倍を目標位置として計算する。目標位置はそのAction中は固定する。
-6. 計算した目標位置を送信し、位置制御モード2に切り替える。
-7. 計算した目標位置への到達と位置の安定を確認し、その位置を位置制御モード2で保持してActionを正常終了する。シーケンス正常完了時には原点リセットを行わず、位置座標を維持する。
+### 速度制御による原点復帰
 
-目標位置は ceil(現在位置 / origin_return_interval_mm) * origin_return_interval_mm で計算します。例えば間隔が1125 mmの場合、現在位置1125 mmなら1125 mm、1126 mmなら2250 mmを目標にします。CAN ID 0x140による原点リセットは、 `/shoot_belt/reset_origin` サービスによる初期化時に実行し、通常シーケンス完了時には送信しません。原点リセットは、リセット要求より後に受信した位置フィードバックが0 mm付近で安定したことを確認します。origin_reset_timeout_sec 内に確認できなければ初期化を失敗とし、Actionを受け付けません。
+max_acceleration_distance_mm を窓幅、origin_return_interval_mm を窓の間隔として、次の窓を作ります。
 
-ブレーキ終了判定には、速度しきい値 brake_velocity_threshold_rad_s、安定時間 brake_velocity_stable_time_sec、最大待機時間 brake_timeout_sec、速度フィードバックの更新監視 velocity_feedback_timeout_sec を使います。brake_wait_sec は停止要求・異常時にブレーキ指令を繰り返す有限時間として残し、通常シーケンスの停止判定には使用しません。
+n * origin_return_interval_mm ～ n * origin_return_interval_mm + max_acceleration_distance_mm (n >= 0)
 
-専用停止トピック、非常停止入力、Action cancel、フィードバック異常、タイムアウトは通常の原点復帰を中止し、原点リセット指令を新たに送信せず、ブレーキモードと0 A指令でActionを失敗またはキャンセル終了します。停止・異常後は状態をラッチし、フィードバックが回復しただけではREADYに戻りません。原因を取り除いた後、手動RESETを成功させる必要があります。ノード終了時にもROS shutdown前のコールバックからブレーキモードと0 Aを送信します。
+現在位置が窓の中ならその窓を選び、窓の間にいる場合は現在位置より先にある次の窓を選びます。正方向をプラスとして、速度モード1で +origin_return_velocity_rad_s を指令し、選択した窓に入るまで進みます。窓に到達した時点で同じ絶対値の負速度へ反転します。正方向の移動中に窓全体を通過した場合は、その位置から次の窓を選び直します。
+
+逆方向へ移動したことを位置フィードバックで確認した後、直近 origin_return_position_stable_time_sec 秒間の位置サンプルの最大値と最小値の差が origin_return_position_tolerance_mm 以下になった場合に停止と判定します。初期値は角速度15 rad/s、安定時間0.1 s、位置変動許容値3 mmです。逆方向への実移動確認には origin_reverse_motion_threshold_mm を使用します。
+
+停止判定後は速度指令0 rad/sを送り、ブレーキモード3に切り替えます。従来どおりCAN ID 0x210の速度フィードバックで停止を確認した後、位置目標0 mmをプリロードし、CAN ID 0x140へ1を送信して原点をリセットします。リセット指令後に受信した位置フィードバックが0 mm付近で安定したことを確認し、位置制御モード2へ切り替えて0 mmを保持します。Action完了時も手動RESET時も、この原点リセットを実施します。
+
+正方向で窓へ到達するまでのタイムアウトは origin_approach_timeout_sec、逆方向で位置が安定するまでのタイムアウトは origin_return_timeout_sec、原点リセット後の0 mm確認は origin_reset_timeout_sec で管理します。ブレーキ確認には従来の brake_timeout_sec と velocity_feedback_timeout_sec も適用します。いずれかのタイムアウト、停止要求、非常停止、Action cancel、フィードバック異常が発生した場合は原点復帰を中止し、ブレーキモード3と電流指令0 Aを指令します。異常後は手動RESETが成功するまでActionを受け付けません。
+
+origin_return_interval_mm と max_acceleration_distance_mm の例として、間隔1500 mm・窓幅500 mmなら、窓は0～500 mm、1500～2000 mm、3000～3500 mm、…となります。
 
 ## ビルド
 

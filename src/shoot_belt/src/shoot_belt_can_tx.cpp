@@ -84,6 +84,16 @@ private:
         data = encodeFloat32LE(msg->value);
         break;
 
+      case shoot_belt::msg::ShootBeltCommand::COMMAND_VELOCITY:
+        if (!std::isfinite(msg->value)) {
+          RCLCPP_ERROR(get_logger(), "Rejecting non-finite velocity command");
+          return;
+        }
+        can_id = 0x110U;
+        dlc = 4U;
+        data = encodeFloat32LE(msg->value);
+        break;
+
       case shoot_belt::msg::ShootBeltCommand::COMMAND_MODE: {
           if (!std::isfinite(msg->value) || msg->value < 0.0F ||
             msg->value > 3.0F || std::floor(msg->value) != msg->value)
