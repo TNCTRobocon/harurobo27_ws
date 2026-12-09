@@ -1,6 +1,6 @@
 # shoot_belt
 
-ベル直射出制御用のROS 2パッケージです。CAN送受信とシーケンスを3ノードに分離し、ジョイスティック入力用のテストAction Clientを別ノードにしています。STM32側ファームウェア、hon26_can、ros2_socketcanのソースコードは変更していません。
+ROS 2パッケージです。CAN送受信とシーケンスを3ノードに分離し、ジョイスティック入力用のテストAction Clientを別ノードにしています。STM32側ファームウェア、hon26_can、ros2_socketcanのソースコードは変更していません。
 
 ## ノード構成
 
@@ -10,7 +10,7 @@ Action / stop / emergency-stop
             v
 +----------------------------+
 | shoot_belt_sequence        |
-| Action、射出状態遷移、停止 |
+| Action、状態遷移、停止 |
 +----------------------------+
         | command topic
         v
@@ -38,7 +38,7 @@ typed feedback topics
 
 | ノード | 入力 | 出力 | 責務 |
 |---|---|---|---|
-| `shoot_belt_sequence` | Action、停止要求、フィードバック | 内部コマンド、受付状態 | 射出シーケンス、モード確認、位置復帰、異常処理 |
+| `shoot_belt_sequence` | Action、停止要求、フィードバック | 内部コマンド、受付状態 | シーケンス、モード確認、位置復帰、異常処理 |
 | `shoot_belt_joy_test` | `/joy`、`/shoot_belt/operation_state` | `/kari` Action | ボタン入力の立ち上がり検出とテストAction送信 |
 | `shoot_belt_can_rx` | `/can_rx` | 位置、モード、フィードバック異常 | CAN受信フレームの検証とデコード |
 | `shoot_belt_can_tx` | 内部コマンド | `/can_tx` | コマンドをCANフレームへ変換して送信トピックへ出力 |
@@ -53,11 +53,11 @@ typed feedback topics
 | `/shoot_belt/feedback/position` | `std_msgs/msg/Float32` | 現在位置 (符号付き mm) |
 | `/shoot_belt/feedback/control_mode` | `std_msgs/msg/UInt8` | 現在の制御モード |
 | `/shoot_belt/feedback/fault` | `std_msgs/msg/String` | CAN RX側で発見した不正フィードバック |
-| `/shoot_belt/operation_state` | `std_msgs/msg/UInt8` | 射出状態。`0=ERROR`、`1=RUNNING`、`2=READY`、`3=CANCELLED`、`4=RESETTING`、`5=RESET_FAILED`。100 ms周期、transient-local |
+| `/shoot_belt/operation_state` | `std_msgs/msg/UInt8` | 状態。`0=ERROR`、`1=RUNNING`、`2=READY`、`3=CANCELLED`、`4=RESETTING`、`5=RESET_FAILED`。100 ms周期、transient-local |
 | `/joy` | `sensor_msgs/msg/Joy` | `joy_node` から受信するジョイスティック入力 |
-| `/shoot_belt/stop` | `std_msgs/msg/Empty` | 専用停止要求。ブレーキモード3と0 Aを指令し、射出中ならシーケンスを中断 |
+| `/shoot_belt/stop` | `std_msgs/msg/Empty` | 専用停止要求。ブレーキモード3と0 Aを指令し、シーケンス中ならシーケンスを中断 |
 | `/shoot_belt/emergency_stop` | `std_msgs/msg/Bool` | 非常停止状態入力。trueで停止、falseで入力解除 |
-| `/shoot_belt/execute` | `sequence_interfaces/action/Sequence` | 射出シーケンス |
+| `/shoot_belt/execute` | `sequence_interfaces/action/Sequence` | シーケンス |
 
 内部コマンドは単一トピックで送るため、モード・位置・電流の指令を別々のトピックへ分ける方式より、指令順序を維持しやすい設計です。
 
@@ -65,14 +65,14 @@ typed feedback topics
 
 | サービス | 型 | 用途 |
 |---|---|---|
-| `/shoot_belt/manual_current` | `shoot_belt/srv/ManualCurrent` | 次回の射出に使用する電流設定値の変更（モーター指令は送らない） |
-| `/shoot_belt/reset_origin` | `std_srvs/srv/Trigger` | ブレーキ・停止確認後に原点を再設定し、位置制御で0 mm保持する。初期化中は射出Actionを受け付けない |
+| `/shoot_belt/manual_current` | `shoot_belt/srv/ManualCurrent` | 次回のに使用する電流設定値の変更（モーター指令は送らない） |
+| `/shoot_belt/reset_origin` | `std_srvs/srv/Trigger` | ブレーキ・停止確認後に原点を再設定し、位置制御で0 mm保持する。初期化中はActionを受け付けない |
 
-## 射出電流設定 GUI
+## 電流設定 GUI
 
-`target_gui` の `/shoot_belt/manual_current` サービスは、射出に使用する設定値を更新するだけです。「高」「中」「低」ボタンは、それぞれ `manual_bucket_1_current_a`、`manual_bucket_2_current_a`、`manual_bucket_3_current_a`、「移動」ボタンは `manual_move_current_a`（`shoot_belt/config/shoot_belt.yaml`）の値を設定し、UP/DOWNは設定値を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。
+`target_gui` の `/shoot_belt/manual_current` サービスは、に使用する設定値を更新するだけです。「高」「中」「低」ボタンは、それぞれ `manual_bucket_1_current_a`、`manual_bucket_2_current_a`、`manual_bucket_3_current_a`、「移動」ボタンは `manual_move_current_a`（`shoot_belt/config/shoot_belt.yaml`）の値を設定し、UP/DOWNは設定値を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。
 
-現在の射出電流設定値は `/shoot_belt/manual_current_state` (`std_msgs/msg/Float32`) で通知します。射出Actionを受理した時点の設定値をその射出中は固定し、射出中にGUIで変更した値は次回以降の射出に使用します。
+現在の電流設定値は `/shoot_belt/manual_current_state` (`std_msgs/msg/Float32`) で通知します。Actionを受理した時点の設定値をそのアクション中は固定し、アクション中にGUIで変更した値は次回以降のアクションに使用します。
 
 `/shoot_belt/operation_state` (`std_msgs/msg/UInt8`) はshoot_beltが一元管理し、100 ms周期で通知します。状態コードは `0=ERROR`、`1=RUNNING`、`2=READY`、`3=CANCELLED`、`4=RESETTING`、`5=RESET_FAILED` です。`READY` 以外ではAction Goalを受け付けません。Action正常終了時だけ `READY` に戻り、CANCEL/停止では `CANCELLED`、その他のAction失敗では `ERROR` になります。`CANCELLED`、`ERROR`、`RESET_FAILED` からの復帰はRESET要求だけが可能で、RESET処理中は `RESETTING` を維持し、初期化成功時だけ `READY`、失敗時は `RESET_FAILED` になります。
 
@@ -102,9 +102,9 @@ ros2 run joy joy_node
 
 ## 原点初期化と通常シーケンス
 
-ノード起動時は自動で原点初期化します。また、GUIの「リセット」ボタンから `/shoot_belt/reset_origin` (`std_srvs/srv/Trigger`) を呼び出して手動でも再初期化できます。どちらも位置・モードのフィードバックを確認し、ブレーキモードへの切り替えと速度停止を確認してから 0x140 に 0x01 を送信します。リセット後の位置フィードバックが0 mm付近で安定し、位置制御モードで0 mmを保持できるまで、射出Actionは受け付けません。初期化中は新しい射出Actionを拒否し、停止要求・非常停止・フィードバック異常時は処理を中断してブレーキ指令を送ります。原点はその時点の物理的位置に設定され、機構を物理的に移動させる原点探索は行いません。
+ノード起動時は自動で原点初期化します。また、GUIの「リセット」ボタンから `/shoot_belt/reset_origin` (`std_srvs/srv/Trigger`) を呼び出して手動でも再初期化できます。どちらも位置・モードのフィードバックを確認し、ブレーキモードへの切り替えと速度停止を確認してから 0x140 に 0x01 を送信します。リセット後の位置フィードバックが0 mm付近で安定し、位置制御モードで0 mmを保持できるまで、Actionは受け付けません。初期化中は新しいActionを拒否し、停止要求・非常停止・フィードバック異常時は処理を中断してブレーキ指令を送ります。原点はその時点の物理的位置に設定され、機構を物理的に移動させる原点探索は行いません。
 
-通常の射出シーケンス:
+通常のシーケンス:
 
 1. 現在位置・制御モードのフィードバックが新鮮か確認し、加速開始位置を保存。
 2. 電流指令を0 Aにして電流制御モード0へ切り替え、モードフィードバックを確認。
