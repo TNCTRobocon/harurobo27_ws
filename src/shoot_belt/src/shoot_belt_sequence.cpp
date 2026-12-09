@@ -1551,28 +1551,22 @@ private:
         if (position_mm <=
           reverse_start_position_mm - origin_reverse_motion_threshold_mm_)
         {
-          reverse_motion_detected = true;
-        }
-
-        recent_positions.emplace_back(feedback.position_time, position_mm);
-        while (!recent_positions.empty() &&
-          (feedback.position_time - recent_positions.front().first) > stable_duration)
-        {
-          recent_positions.pop_front();
-        }
-
-        if (reverse_motion_detected && recent_positions.size() >= 2U &&
-          (recent_positions.back().first - recent_positions.front().first) >= stable_duration)
-        {
-          double min_position = std::numeric_limits<double>::infinity();
-          double max_position = -std::numeric_limits<double>::infinity();
-          for (const auto & sample : recent_positions) {
-            min_position = std::min(min_position, sample.second);
-            max_position = std::max(max_position, sample.second);
+          if (!reverse_motion_detected) {
+            // Do not let samples captured before actual reverse movement
+            // contribute to the stationary-position decision.
+            reverse_motion_detected = true;
+            recent_positions.clear();
           }
+        }
 
-          const double position_range_mm = max_position - min_position;
-          if (position_range_mm <= origin_return_position_tolerance_mm_) {
+        if (reverse_motion_detected) {
+          recent_positions.emplace_back(feedback.position_time, position_mm);
+
+          double position_range_mm = std::numeric_limits<double>::infinity();
+          if (shoot_belt::hasStablePositionWindow(
+              recent_positions, feedback.position_time, stable_duration,
+              origin_return_position_tolerance_mm_, position_range_mm))
+          {
             position_stable = true;
             RCLCPP_INFO(
               get_logger(),

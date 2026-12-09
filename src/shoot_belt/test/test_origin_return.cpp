@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <deque>
+#include <utility>
+
 #include "shoot_belt/origin_return.hpp"
 
 TEST(OriginReturnWindow, SelectsFirstWindowForPositionInsideIt)
@@ -42,4 +46,68 @@ TEST(OriginReturnWindow, RejectsOverlappingWindowDimensions)
   EXPECT_THROW(
     shoot_belt::selectOriginReturnWindow(0.0, 500.0, 500.0),
     std::invalid_argument);
+}
+
+
+TEST(OriginReturnStability, DetectsConstantPositionAfterFullStableWindow)
+{
+  using Clock = std::chrono::steady_clock;
+  std::deque<std::pair<Clock::time_point, double>> samples;
+  const auto start = Clock::time_point{};
+  double observed_range_mm = -1.0;
+  bool stable = false;
+
+  for (int elapsed_ms = 0; elapsed_ms <= 200; elapsed_ms += 10) {
+    const auto now = start + std::chrono::milliseconds(elapsed_ms);
+    samples.emplace_back(now, -45.7973);
+    stable = shoot_belt::hasStablePositionWindow(
+      samples, now, std::chrono::milliseconds(100), 3.0, observed_range_mm);
+  }
+
+  EXPECT_TRUE(stable);
+  EXPECT_NEAR(observed_range_mm, 0.0, 1.0e-9);
+  ASSERT_GE(samples.size(), 2U);
+  EXPECT_GE(samples.back().first - samples.front().first, std::chrono::milliseconds(100));
+}
+
+TEST(OriginReturnStability, RejectsPositionRangeAboveTolerance)
+{
+  using Clock = std::chrono::steady_clock;
+  std::deque<std::pair<Clock::time_point, double>> samples;
+  const auto start = Clock::time_point{};
+  double observed_range_mm = -1.0;
+  bool stable = false;
+
+  for (int elapsed_ms = 0; elapsed_ms <= 200; elapsed_ms += 10) {
+    const auto now = start + std::chrono::milliseconds(elapsed_ms);
+    samples.emplace_back(now, -2.0 * static_cast<double>(elapsed_ms / 10));
+    stable = shoot_belt::hasStablePositionWindow(
+      samples, now, std::chrono::milliseconds(100), 3.0, observed_range_mm);
+  }
+
+  EXPECT_FALSE(stable);
+  EXPECT_GT(observed_range_mm, 3.0);
+}
+
+TEST(OriginReturnStability, ExcludesMotionBeforeStablePeriod)
+{
+  using Clock = std::chrono::steady_clock;
+  std::deque<std::pair<Clock::time_point, double>> samples;
+  const auto start = Clock::time_point{};
+  double observed_range_mm = -1.0;
+  bool stable = false;
+
+  for (int elapsed_ms = 0; elapsed_ms <= 200; elapsed_ms += 10) {
+    const auto now = start + std::chrono::milliseconds(elapsed_ms);
+    const double position_mm =
+      elapsed_ms < 100 ? -2.0 * static_cast<double>(elapsed_ms / 10) : -20.0;
+    samples.emplace_back(now, position_mm);
+    stable = shoot_belt::hasStablePositionWindow(
+      samples, now, std::chrono::milliseconds(100), 3.0, observed_range_mm);
+  }
+
+  EXPECT_TRUE(stable);
+  EXPECT_NEAR(observed_range_mm, 0.0, 1.0e-9);
+  ASSERT_GE(samples.size(), 2U);
+  EXPECT_GE(samples.front().first, start + std::chrono::milliseconds(100));
 }
