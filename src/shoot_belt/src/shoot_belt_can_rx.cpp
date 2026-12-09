@@ -66,7 +66,11 @@ private:
 
   void onFrame(const can_msgs::msg::Frame::SharedPtr frame)
   {
-    if (frame->is_extended || frame->is_error || frame->is_rtr) {
+    if (frame->is_error) {
+      publishFault("CAN RX: CAN error frame received");
+      return;
+    }
+    if (frame->is_extended || frame->is_rtr) {
       return;
     }
 

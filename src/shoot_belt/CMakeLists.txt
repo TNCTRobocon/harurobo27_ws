@@ -26,6 +26,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
 
 add_executable(shoot_belt_sequence src/shoot_belt_sequence.cpp)
+target_include_directories(shoot_belt_sequence PRIVATE include)
 ament_target_dependencies(shoot_belt_sequence
   rclcpp
   rclcpp_action
@@ -71,9 +72,20 @@ install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
 )
 
+install(DIRECTORY include/
+  DESTINATION include
+)
+
 install(FILES README.md
   DESTINATION share/${PROJECT_NAME}
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_operation_state test/test_operation_state.cpp)
+  target_include_directories(test_operation_state PRIVATE include)
+endif()
+
+ament_export_include_directories(include)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

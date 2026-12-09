@@ -23,11 +23,11 @@ shoot_belt_sequence:
     # シーケンス完了時には原点をリセットせず、計算した位置を保持する。
     origin_return_interval_mm: 1125.0
 
-    # ノード起動時に原点リセットを繰り返す最大時間 [秒]。
+    # 手動RESET時に原点リセットを繰り返す最大時間 [秒]。
     # 位置フィードバックが0 mm付近で安定したら再送を停止する。射出シーケンス中には使用しない。
     origin_reset_timeout_sec: 15.0
 
-    # 起動時、位置が0 mm付近で確認できない場合の原点リセット再送間隔 [秒]。
+    # 手動RESET時、位置が0 mm付近で確認できない場合の原点リセット再送間隔 [秒]。
     origin_reset_retry_interval_sec: 0.1
 
     # 異常・停止要求時に、ブレーキ指令と0 A指令を繰り返す時間 [秒]。
@@ -119,7 +119,7 @@ shoot_belt_sequence:
     manual_current_state_topic: /shoot_belt/manual_current_state
 
     # 射出Actionの受付状態を通知するトピック (std_msgs/UInt8)。
-    # 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED。100 ms周期で通知。
+    # 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIRED。100 ms周期で通知。
     operation_state_topic: /shoot_belt/operation_state
 
 
@@ -157,7 +157,7 @@ shoot_belt_joy_test:
     button_index: 0
 
     # Action送信前に確認する受付状態トピック。
-    # 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED。
+    # 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIRED。
     # 2=READYの場合だけテストActionのGoalを送信する。
     operation_state_topic: /shoot_belt/operation_state
 

@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "shoot_belt/msg/shoot_belt_command.hpp"
+#include "shoot_belt/operation_state.hpp"
 #include "shoot_belt/srv/manual_current.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
@@ -185,28 +186,32 @@ public:
         min_shoot_current_a_, max_shoot_current_a_);
     }
 
-    RCLCPP_INFO(
+    shutdown_callback_handle_ =
+      get_node_base_interface()->get_context()->add_pre_shutdown_callback(
+      [this]() {
+        shutdown_requested_.store(true);
+        RCLCPP_WARN(
+          get_logger(), "ROS shutdown requested; publishing brake mode and 0 A");
+        publishMode(3U);
+        publishCurrent(0.0F);
+      });
+
+    RCLCPP_WARN(
       get_logger(),
-      "Origin initialization started at node startup; "
-      "Action goals remain disabled until it succeeds");
-    origin_initialization_active_.store(true);
-    initialization_thread_ = std::thread([this]() {
-      std::string failure_reason;
-      const bool initialized = initializeOrigin(failure_reason);
-      {
-        std::lock_guard<std::mutex> lock(goal_mutex_);
-        origin_initialization_active_.store(false);
-        operation_state_ = initialized ?
-          OperationState::READY : OperationState::RESET_FAILED;
-      }
-    });
+      "Startup interlock active: origin is not initialized; "
+      "Action goals are disabled until manual RESET succeeds");
+    // This command is repeated by updateOperationState() while RESET_REQUIRED.
+    publishMode(3U);
+    publishCurrent(0.0F);
   }
 
   ~ShootBeltController() override
   {
     shutdown_requested_.store(true);
-    if (initialization_thread_.joinable()) {
-      initialization_thread_.join();
+    if (rclcpp::ok()) {
+      get_node_base_interface()->get_context()->remove_pre_shutdown_callback(
+        shutdown_callback_handle_);
+      commandBrakeImmediately();
     }
     if (worker_thread_.joinable()) {
       worker_thread_.join();
@@ -214,15 +219,7 @@ public:
   }
 
 private:
-  enum class OperationState : uint8_t
-  {
-    ERROR = 0U,
-    RUNNING = 1U,
-    READY = 2U,
-    CANCELLED = 3U,
-    RESETTING = 4U,
-    RESET_FAILED = 5U
-  };
+  using OperationState = shoot_belt::OperationState;
 
   enum class Interrupt
   {
@@ -348,62 +345,66 @@ private:
     }
 
     const auto feedback = getFeedbackSnapshot();
-    std::lock_guard<std::mutex> lock(goal_mutex_);
-
-    // The state check and RUNNING transition share the same mutex. Concurrent
-    // Goal callbacks therefore cannot both pass the READY check.
-    if (operation_state_ != OperationState::READY) {
-      RCLCPP_WARN(
-        get_logger(), "Rejecting Action: operation state is %u (READY=2 required)",
-        static_cast<unsigned>(operation_state_));
-      return rclcpp_action::GoalResponse::REJECT;
-    }
-
-    if (!initialization_complete_.load() || origin_initialization_active_.load() ||
-      startup_abort_requested_.load() || shutdown_requested_.load() ||
-      emergency_stop_active_.load() || emergency_stop_event_.load() ||
-      feedback_fault_.load() || stop_requested_.load() || cancel_requested_.load() ||
-      !feedbackIsFresh(feedback))
+    bool accepted = false;
+    bool request_brake = false;
     {
-      operation_state_ = OperationState::ERROR;
-      RCLCPP_ERROR(
-        get_logger(),
-        "Rejecting Action: initialization, safety input, feedback, or controller state is not ready");
+      // This mutex serializes Goal acceptance with RESET and all safety-state
+      // transitions. Only READY can atomically become RUNNING.
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      if (!shoot_belt::canAcceptAction(operation_state_)) {
+        RCLCPP_WARN(
+          get_logger(), "Rejecting Action: operation state is %u (READY=2 required)",
+          static_cast<unsigned>(operation_state_));
+      } else if (
+        !initialization_complete_.load() || origin_initialization_active_.load() ||
+        startup_abort_requested_.load() || shutdown_requested_.load() ||
+        emergency_stop_active_.load() || emergency_stop_event_.load() ||
+        feedback_fault_.load() || stop_requested_.load() || cancel_requested_.load() ||
+        !feedbackIsFresh(feedback) || feedback.mode != 2U)
+      {
+        operation_state_ = OperationState::ERROR;
+        request_brake = true;
+        RCLCPP_ERROR(
+          get_logger(),
+          "Rejecting Action: initialization, safety input, position/mode feedback, "
+          "or position-hold mode is not ready");
+      } else if (active_.load()) {
+        operation_state_ = OperationState::ERROR;
+        request_brake = true;
+        RCLCPP_WARN(get_logger(), "Rejecting Action: another Action is already running");
+      } else if (
+        !std::isfinite(shoot_current_a_) ||
+        shoot_current_a_ < min_shoot_current_a_ ||
+        shoot_current_a_ > max_shoot_current_a_)
+      {
+        operation_state_ = OperationState::ERROR;
+        request_brake = true;
+        RCLCPP_ERROR(
+          get_logger(),
+          "Rejecting Action: shoot_current_a %.3f A is outside [%.3f, %.3f] A",
+          shoot_current_a_, min_shoot_current_a_, max_shoot_current_a_);
+      } else {
+        // Freeze the setpoint for this Action. GUI changes made afterward are
+        // retained for the next shot and do not alter this one.
+        active_shoot_current_a_ = shoot_current_a_;
+        active_.store(true);
+        operation_state_ = OperationState::RUNNING;
+        accepted = true;
+      }
+    }
+
+    if (request_brake) {
+      publishMode(3U);
+      publishCurrent(0.0F);
+    }
+    if (!accepted) {
       return rclcpp_action::GoalResponse::REJECT;
     }
 
-    if (active_.load()) {
-      operation_state_ = OperationState::ERROR;
-      RCLCPP_WARN(get_logger(), "Rejecting Action: another Action is already running");
-      return rclcpp_action::GoalResponse::REJECT;
-    }
-
-    if (!std::isfinite(shoot_current_a_) ||
-      shoot_current_a_ < min_shoot_current_a_ ||
-      shoot_current_a_ > max_shoot_current_a_)
-    {
-      operation_state_ = OperationState::ERROR;
-      RCLCPP_ERROR(
-        get_logger(),
-        "Rejecting Action: shoot_current_a %.3f A is outside [%.3f, %.3f] A",
-        shoot_current_a_, min_shoot_current_a_, max_shoot_current_a_);
-      return rclcpp_action::GoalResponse::REJECT;
-    }
-
-    // Freeze the current setpoint for this Action. GUI changes made after this
-    // point are retained for the next shot and do not alter this one.
-    active_shoot_current_a_ = shoot_current_a_;
-    active_.store(true);
-    operation_state_ = OperationState::RUNNING;
-
-    // Publish RUNNING immediately so belt_reload and the GUI close the
-    // reload interlock as soon as this shooting Action is accepted. The
-    // periodic publisher remains in place for latched-state refresh.
     std_msgs::msg::UInt8 operation_state_message;
     operation_state_message.data =
-      static_cast<uint8_t>(operation_state_);
+      static_cast<uint8_t>(OperationState::RUNNING);
     operation_state_pub_->publish(operation_state_message);
-
     publishTimingEvent(goal_id, "server_goal_accept_decision");
     return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
   }
@@ -419,6 +420,7 @@ private:
   {
     const auto feedback = getFeedbackSnapshot();
     std_msgs::msg::UInt8 message;
+    bool enforce_brake = false;
 
     {
       std::lock_guard<std::mutex> lock(goal_mutex_);
@@ -430,26 +432,39 @@ private:
           initialization_complete_.load() &&
           !active_.load() &&
           !emergency_stop_active_.load() &&
-          !feedback_fault_.load() &&
           !emergency_stop_event_.load() &&
+          !feedback_fault_.load() &&
           !origin_initialization_active_.load() &&
           !startup_abort_requested_.load() &&
           !stop_requested_.load() &&
           !cancel_requested_.load() &&
           !shutdown_requested_.load() &&
           current_is_valid &&
-          feedbackIsFresh(feedback);
+          feedbackIsFresh(feedback) &&
+          feedback.mode == 2U;
 
-        // Once READY is lost, recovery is explicit: only a successful RESET
-        // may transition the controller back to READY.
+        // Losing READY is latched. No feedback recovery can restore READY;
+        // only an explicit successful RESET can do that.
         if (!runtime_is_safe) {
           operation_state_ = OperationState::ERROR;
         }
       }
 
+      enforce_brake =
+        operation_state_ == OperationState::RESET_REQUIRED ||
+        operation_state_ == OperationState::ERROR ||
+        operation_state_ == OperationState::CANCELLED ||
+        operation_state_ == OperationState::RESET_FAILED;
+
       message.data = static_cast<uint8_t>(operation_state_);
     }
 
+    // Maintain the safe output while idle in every non-operational state.
+    // RESETTING is excluded because initializeOrigin() owns its command order.
+    if (enforce_brake) {
+      publishMode(3U);
+      publishCurrent(0.0F);
+    }
     operation_state_pub_->publish(message);
   }
 
@@ -515,10 +530,11 @@ private:
     std::shared_ptr<std_srvs::srv::Trigger::Response> response)
   {
     response->success = false;
+    bool reset_accepted = false;
 
     {
-      // Reserve RESETTING while holding the same mutex used by handleGoal.
-      // Repeated RESET requests and Action Goals cannot race this transition.
+      // Reserve RESETTING under the same mutex used by Action acceptance.
+      // This rejects duplicate RESETs and prevents Action/RESET races.
       std::lock_guard<std::mutex> lock(goal_mutex_);
       if (shutdown_requested_.load() || !rclcpp::ok()) {
         response->message = "Controller is shutting down";
@@ -528,12 +544,9 @@ private:
         response->message = "Cannot reset origin while an Action is active";
       } else if (emergency_stop_active_.load()) {
         response->message = "Cannot reset origin while emergency stop is active";
-      } else if (operation_state_ != OperationState::CANCELLED &&
-        operation_state_ != OperationState::ERROR &&
-        operation_state_ != OperationState::RESET_FAILED)
-      {
+      } else if (!shoot_belt::canStartOriginReset(operation_state_)) {
         response->message =
-          "RESET is accepted only in CANCELLED, ERROR, or RESET_FAILED state";
+          "RESET is accepted only in RESET_REQUIRED, CANCELLED, ERROR, or RESET_FAILED state";
       } else {
         operation_state_ = OperationState::RESETTING;
         origin_initialization_active_.store(true);
@@ -543,35 +556,76 @@ private:
         cancel_requested_.store(false);
         emergency_stop_event_.store(false);
 
-        // A latched feedback error may be recoverable after operator
-        // intervention. Clear it for the retry; any continuing fault callback
-        // will latch it again and make initialization fail safely.
+        // A latched feedback error can be retried after operator intervention.
+        // Any continuing fault callback will latch it again and abort RESET.
         feedback_fault_.store(false);
         {
           std::lock_guard<std::mutex> fault_lock(fault_mutex_);
           feedback_fault_text_.clear();
         }
+        reset_accepted = true;
       }
     }
 
-    if (!response->message.empty()) {
+    if (!reset_accepted) {
       RCLCPP_WARN(get_logger(), "Origin reset rejected: %s", response->message.c_str());
       return;
     }
 
+    std_msgs::msg::UInt8 resetting_message;
+    resetting_message.data = static_cast<uint8_t>(OperationState::RESETTING);
+    operation_state_pub_->publish(resetting_message);
+
     RCLCPP_WARN(get_logger(), "Manual origin initialization requested");
     std::string failure_reason;
     const bool initialized = initializeOrigin(failure_reason);
-    response->success = initialized;
-    response->message = initialized ?
-      "Origin initialization completed; position mode is holding 0 mm" :
-      ("Origin initialization failed: " + failure_reason);
+    const auto final_feedback = getFeedbackSnapshot();
 
+    bool ready = false;
     {
       std::lock_guard<std::mutex> lock(goal_mutex_);
+      const bool final_safety_check =
+        !shutdown_requested_.load() &&
+        !emergency_stop_active_.load() &&
+        !emergency_stop_event_.load() &&
+        !feedback_fault_.load() &&
+        !startup_abort_requested_.load() &&
+        !stop_requested_.load() &&
+        !cancel_requested_.load() &&
+        feedbackIsFresh(final_feedback) &&
+        final_feedback.mode == 2U &&
+        std::abs(static_cast<double>(final_feedback.position)) <= position_tolerance_mm_;
+
+      ready = initialized && final_safety_check;
       origin_initialization_active_.store(false);
-      operation_state_ = initialized ?
+      initialization_complete_.store(ready);
+      operation_state_ = ready ?
         OperationState::READY : OperationState::RESET_FAILED;
+    }
+
+    response->success = ready;
+    if (ready) {
+      response->message =
+        "Origin initialization completed; position mode is holding 0 mm";
+    } else {
+      if (initialized && failure_reason.empty()) {
+        failure_reason =
+          "Safety condition changed before READY could be committed";
+      }
+      response->message = "Origin initialization failed: " + failure_reason;
+      if (rclcpp::ok()) {
+        publishMode(3U);
+        publishCurrent(0.0F);
+      }
+    }
+
+    std_msgs::msg::UInt8 final_state_message;
+    {
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      final_state_message.data = static_cast<uint8_t>(operation_state_);
+    }
+    if (rclcpp::ok()) {
+      operation_state_pub_->publish(final_state_message);
     }
 
     if (response->success) {
@@ -583,8 +637,12 @@ private:
 
   rclcpp_action::CancelResponse handleCancel(const std::shared_ptr<GoalHandle>)
   {
+    // Latch cancellation before publishing. publishCommand() then rejects any
+    // racing position/non-zero-current command from the worker thread.
     cancel_requested_.store(true);
-    RCLCPP_WARN(get_logger(), "Action cancel received; routing through brake sequence");
+    publishMode(3U);
+    publishCurrent(0.0F);
+    RCLCPP_WARN(get_logger(), "Action cancel received; brake command published immediately");
     return rclcpp_action::CancelResponse::ACCEPT;
   }
 
@@ -606,18 +664,18 @@ private:
     bool action_was_active = false;
     bool ready_state_cancelled = false;
     {
-      // Serialize stop arrival against the Action terminal transition.
       std::lock_guard<std::mutex> lock(goal_mutex_);
       action_was_active = active_.load();
-      if (action_was_active) {
-        stop_requested_.store(true);
-      } else if (origin_initialization_active_.load() ||
+      stop_requested_.store(true);
+
+      if (origin_initialization_active_.load() ||
+        operation_state_ == OperationState::RESETTING ||
         !initialization_complete_.load())
       {
         startup_abort_requested_.store(true);
-      } else if (operation_state_ == OperationState::READY) {
-        // An idle CANCEL must also latch the state. Otherwise the controller
-        // remains READY and the GUI keeps showing OK with RESET disabled.
+      }
+
+      if (!action_was_active && operation_state_ == OperationState::READY) {
         operation_state_ = OperationState::CANCELLED;
         ready_state_cancelled = true;
       }
@@ -627,16 +685,15 @@ private:
       RCLCPP_ERROR(get_logger(), "Dedicated stop request received during Action");
     } else if (ready_state_cancelled) {
       RCLCPP_WARN(
-        get_logger(), "Stop request while READY: latching CANCELLED and commanding brake mode");
+        get_logger(), "Stop request while READY: latching CANCELLED and commanding brake");
     } else {
-      // Preserve ERROR, CANCELLED, RESETTING, and RESET_FAILED while still
-      // issuing the brake command for an idle/startup stop request.
       RCLCPP_WARN(
-        get_logger(), "Stop request while idle/startup: commanding brake mode; operation state preserved");
+        get_logger(),
+        "Stop request while idle/startup: preserving current interlock state and commanding brake");
     }
 
-    // Make the brake request immediately; the Action worker repeats it while
-    // completing the interrupted sequence.
+    // stop_requested_ is latched before these writes, so racing control-loop
+    // iterations cannot publish a new position or non-zero-current command.
     publishMode(3U);
     publishCurrent(0.0F);
   }
@@ -644,50 +701,49 @@ private:
   void onEmergencyStop(const std_msgs::msg::Bool::SharedPtr msg)
   {
     {
-      // Keep emergency-stop event ordering consistent with Action completion.
       std::lock_guard<std::mutex> lock(goal_mutex_);
       emergency_stop_active_.store(msg->data);
       if (msg->data) {
-        if (active_.load()) {
-          emergency_stop_event_.store(true);
-        } else if (origin_initialization_active_.load() ||
-          !initialization_complete_.load())
+        // Latch every assertion, including a short pulse while idle. Clearing
+        // the input does not clear this event; a successful manual RESET does.
+        emergency_stop_event_.store(true);
+        if (origin_initialization_active_.load() ||
+          operation_state_ == OperationState::RESETTING)
         {
           startup_abort_requested_.store(true);
+        } else if (!active_.load() && operation_state_ == OperationState::READY) {
+          operation_state_ = OperationState::ERROR;
         }
       }
     }
 
     if (msg->data) {
-      RCLCPP_FATAL(get_logger(), "Emergency-stop input asserted; commanding brake mode now");
+      RCLCPP_FATAL(get_logger(), "Emergency-stop input asserted; commanding brake now");
       publishMode(3U);
       publishCurrent(0.0F);
     } else {
-      RCLCPP_INFO(get_logger(), "Emergency-stop input cleared; no interrupted Action is resumed");
+      RCLCPP_INFO(
+        get_logger(),
+        "Emergency-stop input cleared; latched stop remains until a successful RESET");
     }
   }
 
   void markFeedbackFault(const std::string & description)
   {
-    // Serialize the fault latch with the Action terminal transition. Keep the
-    // lock order goal_mutex_ -> fault_mutex_, matching the RESET callback.
-    bool should_command_brake = false;
     {
+      // Keep lock order goal_mutex_ -> fault_mutex_, matching RESET handling.
       std::lock_guard<std::mutex> lock(goal_mutex_);
-      should_command_brake =
-        active_.load() || origin_initialization_active_.load() ||
-        !initialization_complete_.load();
       feedback_fault_.store(true);
+      if (operation_state_ == OperationState::READY) {
+        operation_state_ = OperationState::ERROR;
+      }
       {
         std::lock_guard<std::mutex> fault_lock(fault_mutex_);
         feedback_fault_text_ = description;
       }
     }
 
-    if (!should_command_brake) {
-      return;
-    }
-    // Propagate the stop command immediately; the worker repeats it during shutdown.
+    // Feedback faults are safety relevant even while idle in READY.
     publishMode(3U);
     publishCurrent(0.0F);
   }
@@ -952,6 +1008,11 @@ private:
 
   void commandBrakeImmediately()
   {
+    // ROS shutdown is handled by the registered pre-shutdown callback. Avoid
+    // publishing through an invalid context from a worker/destructor afterward.
+    if (!rclcpp::ok()) {
+      return;
+    }
     // Brake mode first; clear the current setpoint immediately afterward.
     publishMode(3U);
     publishCurrent(0.0F);
@@ -1361,8 +1422,10 @@ private:
       reason = Interrupt::INTERNAL_ERROR;
     }
 
-    publishMode(3U);
-    publishCurrent(0.0F);
+    if (rclcpp::ok()) {
+      publishMode(3U);
+      publishCurrent(0.0F);
+    }
     failure_reason = interruptText(reason);
     RCLCPP_ERROR(
       get_logger(),
@@ -1551,7 +1614,9 @@ private:
       RCLCPP_ERROR(
         get_logger(), "Stopping Action: %s; switching to brake mode without position return",
         interruptText(reason).c_str());
-      commandBrakeImmediately();
+      if (rclcpp::ok()) {
+        commandBrakeImmediately();
+      }
 
       result->success = false;
       result->final_state = (reason == Interrupt::STOP_TOPIC) ? 6U :
@@ -1560,32 +1625,26 @@ private:
       result->failed_actuator = "belt_motor";
       result->reason = interruptText(reason);
 
-      if (reason == Interrupt::ACTION_CANCEL && goal_handle->is_canceling()) {
-        goal_handle->canceled(result);
-      } else {
-        goal_handle->abort(result);
+      if (rclcpp::ok()) {
+        if (reason == Interrupt::ACTION_CANCEL && goal_handle->is_canceling()) {
+          goal_handle->canceled(result);
+        } else {
+          goal_handle->abort(result);
+        }
+        publishTimingEvent(goal_handle, "server_result_transition_completed");
       }
-      publishTimingEvent(goal_handle, "server_result_transition_completed");
     }
 
     {
       std::lock_guard<std::mutex> lock(goal_mutex_);
       // Decide the terminal state before clearing active_. A stop/cancel/fault
       // arriving just before this lock must not be erased and followed by READY.
-      if (emergency_stop_active_.load() || emergency_stop_event_.load() ||
-        feedback_fault_.load())
-      {
-        operation_state_ = OperationState::ERROR;
-      } else if (reason == Interrupt::STOP_TOPIC ||
-        reason == Interrupt::ACTION_CANCEL ||
-        stop_requested_.load() || cancel_requested_.load())
-      {
-        operation_state_ = OperationState::CANCELLED;
-      } else if (action_succeeded) {
-        operation_state_ = OperationState::READY;
-      } else {
-        operation_state_ = OperationState::ERROR;
-      }
+      operation_state_ = shoot_belt::actionTerminalState(
+        emergency_stop_active_.load() || emergency_stop_event_.load() ||
+        feedback_fault_.load(),
+        reason == Interrupt::STOP_TOPIC || reason == Interrupt::ACTION_CANCEL ||
+        stop_requested_.load() || cancel_requested_.load(),
+        action_succeeded);
       active_.store(false);
     }
   }
@@ -1697,10 +1756,10 @@ private:
 
   std::mutex manual_current_mutex_;
   std::mutex goal_mutex_;
-  OperationState operation_state_{OperationState::RESETTING};
+  OperationState operation_state_{OperationState::RESET_REQUIRED};
   std::mutex worker_mutex_;
   std::thread worker_thread_;
-  std::thread initialization_thread_;
+  rclcpp::PreShutdownCallbackHandle shutdown_callback_handle_;
   std::atomic<bool> initialization_complete_{false};
   std::atomic<bool> origin_initialization_active_{false};
   std::atomic<bool> startup_abort_requested_{false};

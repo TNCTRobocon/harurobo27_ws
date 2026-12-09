@@ -33,8 +33,7 @@ public:
               "joy_topic and operation_state_topic must not be empty; button_index must be >= 0");
     }
 
-    // This test client is intentionally fixed to /kari. It never targets the
-    // production /shoot_belt/execute action.
+    // This client targets the production /shoot_belt/execute action.
     action_client_ = rclcpp_action::create_client<Action>(this, "/shoot_belt/execute");
 
     operation_state_sub_ = create_subscription<std_msgs::msg::UInt8>(
@@ -52,7 +51,7 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "Test Action client ready: joy=%s, button_index=%d, action=/kari, operation=1, state=%s",
+      "Test Action client ready: joy=%s, button_index=%d, action=/shoot_belt/execute, operation=1, state=%s",
       joy_topic_.c_str(), button_index_, operation_state_topic_.c_str());
   }
 
@@ -105,13 +104,13 @@ private:
     }
 
     if (goal_pending_or_active_.exchange(true)) {
-      RCLCPP_WARN(get_logger(), "Ignoring button press: /kari Goal is pending or active");
+      RCLCPP_WARN(get_logger(), "Ignoring button press: /shoot_belt/execute Goal is pending or active");
       return;
     }
 
     if (!action_client_->wait_for_action_server(std::chrono::milliseconds(0))) {
       goal_pending_or_active_.store(false);
-      RCLCPP_WARN(get_logger(), "Action server /kari is not available; no Goal was sent");
+      RCLCPP_WARN(get_logger(), "Action server /shoot_belt/execute is not available; no Goal was sent");
       return;
     }
 
@@ -123,10 +122,10 @@ private:
       [this](const GoalHandle::SharedPtr goal_handle) {
         if (!goal_handle) {
           goal_pending_or_active_.store(false);
-          RCLCPP_WARN(get_logger(), "Action server /kari rejected the Goal");
+          RCLCPP_WARN(get_logger(), "Action server /shoot_belt/execute rejected the Goal");
           return;
         }
-        RCLCPP_INFO(get_logger(), "Action server /kari accepted the Goal");
+        RCLCPP_INFO(get_logger(), "Action server /shoot_belt/execute accepted the Goal");
       };
 
     options.feedback_callback =
@@ -135,7 +134,7 @@ private:
       const std::shared_ptr<const Action::Feedback> feedback)
       {
         RCLCPP_DEBUG(
-          get_logger(), "/kari feedback: phase=%u progress=%.3f detail=%s",
+          get_logger(), "/shoot_belt/execute feedback: phase=%u progress=%.3f detail=%s",
           static_cast<unsigned>(feedback->phase),
           static_cast<double>(feedback->progress),
           feedback->detail.c_str());
@@ -145,27 +144,27 @@ private:
       [this](const GoalHandle::WrappedResult & result) {
         goal_pending_or_active_.store(false);
         if (!result.result) {
-          RCLCPP_ERROR(get_logger(), "/kari returned an empty result");
+          RCLCPP_ERROR(get_logger(), "/shoot_belt/execute returned an empty result");
           return;
         }
 
         switch (result.code) {
           case rclcpp_action::ResultCode::SUCCEEDED:
             RCLCPP_INFO(
-              get_logger(), "/kari completed: success=%s reason=%s",
+              get_logger(), "/shoot_belt/execute completed: success=%s reason=%s",
               result.result->success ? "true" : "false",
               result.result->reason.c_str());
             break;
           case rclcpp_action::ResultCode::CANCELED:
-            RCLCPP_WARN(get_logger(), "/kari Goal was canceled: %s",
+            RCLCPP_WARN(get_logger(), "/shoot_belt/execute Goal was canceled: %s",
               result.result->reason.c_str());
             break;
           case rclcpp_action::ResultCode::ABORTED:
-            RCLCPP_ERROR(get_logger(), "/kari Goal was aborted: %s",
+            RCLCPP_ERROR(get_logger(), "/shoot_belt/execute Goal was aborted: %s",
               result.result->reason.c_str());
             break;
           default:
-            RCLCPP_ERROR(get_logger(), "/kari returned an unknown result code");
+            RCLCPP_ERROR(get_logger(), "/shoot_belt/execute returned an unknown result code");
             break;
         }
       };
@@ -173,11 +172,11 @@ private:
     try {
       (void)action_client_->async_send_goal(goal, options);
       RCLCPP_INFO(
-        get_logger(), "Sent /kari Goal: operation=%u (buttons[%d] rising edge)",
+        get_logger(), "Sent /shoot_belt/execute Goal: operation=%u (buttons[%d] rising edge)",
         static_cast<unsigned>(goal.operation), button_index_);
     } catch (const std::exception & e) {
       goal_pending_or_active_.store(false);
-      RCLCPP_ERROR(get_logger(), "Failed to send /kari Goal: %s", e.what());
+      RCLCPP_ERROR(get_logger(), "Failed to send /shoot_belt/execute Goal: %s", e.what());
     }
   }
 
