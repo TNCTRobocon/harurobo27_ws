@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "shoot_belt/msg/shoot_belt_command.hpp"
+#include "shoot_belt/command_ramp.hpp"
 #include "shoot_belt/operation_state.hpp"
 #include "shoot_belt/origin_return.hpp"
 #include "shoot_belt/srv/manual_current.hpp"
@@ -41,6 +42,9 @@ public:
   : Node("shoot_belt_sequence")
   {
     shoot_current_a_ = declare_parameter<double>("shoot_current_a", 0.0);
+    shoot_current_initial_a_ = declare_parameter<double>("shoot_current_initial_a", 5.0);
+    shoot_current_ramp_rate_a_per_sec_ =
+      declare_parameter<double>("shoot_current_ramp_rate_a_per_sec", 70.0);
     min_shoot_current_a_ = declare_parameter<double>("min_shoot_current_a", 0.1);
     max_shoot_current_a_ = declare_parameter<double>("max_shoot_current_a", 80.0);
     max_acceleration_distance_mm_ = declare_parameter<double>("max_acceleration_distance_mm", 585.0);
@@ -64,8 +68,14 @@ public:
     position_stable_time_sec_ = declare_parameter<double>("position_stable_time_sec", 0.1);
     position_return_timeout_sec_ = declare_parameter<double>("position_return_timeout_sec", 5.0);
     origin_return_interval_mm_ = declare_parameter<double>("origin_return_interval_mm", 1125.0);
+    origin_return_velocity_ramp_enabled_ =
+      declare_parameter<bool>("origin_return_velocity_ramp_enabled", false);
     origin_return_velocity_rad_s_ =
       declare_parameter<double>("origin_return_velocity_rad_s", 15.0);
+    origin_return_initial_velocity_rad_s_ =
+      declare_parameter<double>("origin_return_initial_velocity_rad_s", 5.0);
+    origin_return_velocity_ramp_rate_rad_s2_ =
+      declare_parameter<double>("origin_return_velocity_ramp_rate_rad_s2", 30.0);
     origin_return_position_stable_time_sec_ =
       declare_parameter<double>("origin_return_position_stable_time_sec", 0.1);
     origin_return_position_tolerance_mm_ =
@@ -189,9 +199,15 @@ public:
     RCLCPP_INFO(
       get_logger(),
       "Ready: action=%s, stop=%s, estop=%s, "
-      "reset_origin_service=%s, command_topic=%s. shoot_current_a=%.3f A",
+      "reset_origin_service=%s, command_topic=%s. "
+      "shoot_current=%.3f A (initial=%.3f A, ramp=%.3f A/s), "
+      "origin_velocity=%.3f rad/s (ramp=%s, initial=%.3f rad/s, rate=%.3f rad/s^2)",
       action_name_.c_str(), stop_topic_.c_str(), emergency_stop_topic_.c_str(),
-      reset_origin_service_name_.c_str(), command_topic_.c_str(), shoot_current_a_);
+      reset_origin_service_name_.c_str(), command_topic_.c_str(),
+      shoot_current_a_, shoot_current_initial_a_, shoot_current_ramp_rate_a_per_sec_,
+      origin_return_velocity_rad_s_,
+      origin_return_velocity_ramp_enabled_ ? "enabled" : "disabled",
+      origin_return_initial_velocity_rad_s_, origin_return_velocity_ramp_rate_rad_s2_);
     if (shoot_current_a_ < min_shoot_current_a_ ||
       shoot_current_a_ > max_shoot_current_a_)
     {
@@ -325,6 +341,14 @@ private:
     {
       throw std::invalid_argument("Invalid min_shoot_current_a / max_shoot_current_a");
     }
+    if (!finite(shoot_current_initial_a_) || shoot_current_initial_a_ < 0.0 ||
+      shoot_current_initial_a_ > max_shoot_current_a_ ||
+      !finite(shoot_current_ramp_rate_a_per_sec_) ||
+      shoot_current_ramp_rate_a_per_sec_ <= 0.0)
+    {
+      throw std::invalid_argument(
+        "Invalid shoot-current ramp settings: initial current must be non-negative and ramp rate positive");
+    }
     if (!finite(shoot_current_a_) || !finite(max_acceleration_distance_mm_) ||
       max_acceleration_distance_mm_ <= 0.0 ||
       !finite(origin_return_interval_mm_) || origin_return_interval_mm_ <= 0.0 ||
@@ -335,6 +359,15 @@ private:
         "max_acceleration_distance_mm must be smaller than origin_return_interval_mm");
     }
     if (!finite(origin_return_velocity_rad_s_) || origin_return_velocity_rad_s_ <= 0.0 ||
+      !finite(origin_return_initial_velocity_rad_s_) ||
+      origin_return_initial_velocity_rad_s_ <= 0.0 ||
+      (origin_return_velocity_ramp_enabled_ &&
+      origin_return_initial_velocity_rad_s_ > origin_return_velocity_rad_s_) ||
+      !finite(origin_return_velocity_ramp_rate_rad_s2_) ||
+      (origin_return_velocity_ramp_enabled_ &&
+      origin_return_velocity_ramp_rate_rad_s2_ <= 0.0) ||
+      (!origin_return_velocity_ramp_enabled_ &&
+      origin_return_velocity_ramp_rate_rad_s2_ < 0.0) ||
       !finite(origin_return_position_stable_time_sec_) ||
       origin_return_position_stable_time_sec_ <= 0.0 ||
       !finite(origin_return_position_tolerance_mm_) ||
@@ -1459,6 +1492,10 @@ private:
     const bool already_in_window = in_window(static_cast<double>(feedback.position));
     const float forward_velocity = static_cast<float>(origin_return_velocity_rad_s_);
     const float reverse_velocity = -forward_velocity;
+    const float initial_velocity_magnitude = static_cast<float>(
+      origin_return_velocity_ramp_enabled_ ?
+      std::min(origin_return_initial_velocity_rad_s_, origin_return_velocity_rad_s_) :
+      origin_return_velocity_rad_s_);
     const auto approach_deadline = Clock::now() +
       std::chrono::duration<double>(origin_approach_timeout_sec_);
 
@@ -1469,13 +1506,31 @@ private:
       feedback.position, window.lower_mm, window.upper_mm,
       origin_return_interval_mm_, max_acceleration_distance_mm_);
 
-    // If the current position is already inside a valid window, command reverse
-    // directly. Otherwise, move in the positive direction until a window is entered.
+    // Start at low speed when ramping is enabled; otherwise preserve the
+    // legacy immediate full-speed command. The loops below follow this setting.
     const float initial_velocity = already_in_window ?
-      reverse_velocity : forward_velocity;
+      -initial_velocity_magnitude : initial_velocity_magnitude;
     if (!commandVelocityModeAndWait(initial_velocity, goal_handle, phase, reason)) {
       return false;
     }
+
+    float commanded_velocity = initial_velocity;
+    TimePoint last_velocity_command_time = Clock::now();
+    const auto publishRampedVelocity = [&](float target_velocity) {
+        const auto now = Clock::now();
+        if (origin_return_velocity_ramp_enabled_) {
+          const double elapsed_sec =
+            std::chrono::duration<double>(now - last_velocity_command_time).count();
+          commanded_velocity = static_cast<float>(shoot_belt::rampTowards(
+              commanded_velocity, target_velocity,
+              origin_return_velocity_ramp_rate_rad_s2_, elapsed_sec));
+        } else {
+          // Legacy behavior: apply the full signed target immediately.
+          commanded_velocity = target_velocity;
+        }
+        last_velocity_command_time = now;
+        return publishVelocity(commanded_velocity);
+      };
 
     bool window_reached = already_in_window;
     while (!window_reached && rclcpp::ok()) {
@@ -1515,13 +1570,14 @@ private:
 
       window_reached = in_window(position_mm);
       if (!window_reached) {
-        if (!publishVelocity(forward_velocity)) {
+        if (!publishRampedVelocity(forward_velocity)) {
           reason = Interrupt::INTERNAL_ERROR;
           return false;
         }
         publishOriginReturnFeedback(
           goal_handle, phase, 0.84F,
-          "Moving forward at +" + std::to_string(forward_velocity) +
+          "Ramping forward velocity to +" + std::to_string(forward_velocity) +
+          " rad/s; commanded=" + std::to_string(commanded_velocity) +
           " rad/s; target window=[" + std::to_string(window.lower_mm) +
           ", " + std::to_string(window.upper_mm) + "] mm");
         std::this_thread::sleep_for(control_period_);
@@ -1544,10 +1600,7 @@ private:
     }
     const double reverse_start_position_mm = static_cast<double>(feedback.position);
     TimePoint last_position_time = feedback.position_time;
-    if (!publishVelocity(reverse_velocity)) {
-      reason = Interrupt::INTERNAL_ERROR;
-      return false;
-    }
+    last_velocity_command_time = Clock::now();
 
     const auto return_deadline = Clock::now() +
       std::chrono::duration<double>(origin_return_timeout_sec_);
@@ -1607,13 +1660,14 @@ private:
         }
       }
 
-      if (!publishVelocity(reverse_velocity)) {
+      if (!publishRampedVelocity(reverse_velocity)) {
         reason = Interrupt::INTERNAL_ERROR;
         return false;
       }
       publishOriginReturnFeedback(
         goal_handle, static_cast<uint8_t>(phase + 1U), 0.90F,
-        "Returning at " + std::to_string(reverse_velocity) +
+        "Ramping reverse velocity to " + std::to_string(reverse_velocity) +
+        " rad/s; commanded=" + std::to_string(commanded_velocity) +
         " rad/s; waiting for position stability");
       std::this_thread::sleep_for(control_period_);
     }
@@ -1846,10 +1900,20 @@ private:
       }
       publishTimingEvent(goal_handle, "server_current_mode_feedback_confirmed");
 
-      sendActionFeedback(goal_handle, 3U, 0.1F, "Constant-current acceleration started");
+      sendActionFeedback(goal_handle, 3U, 0.1F, "Ramped-current acceleration started");
       const auto acceleration_start = Clock::now();
       bool first_nonzero_current_event_published = false;
       bool acceleration_complete = false;
+      float commanded_current_a = static_cast<float>(
+        std::min(shoot_current_initial_a_, current_for_this_action));
+      if (!publishCurrent(commanded_current_a)) {
+        throw Interrupt::INTERNAL_ERROR;
+      }
+      if (commanded_current_a > 0.0F) {
+        publishTimingEvent(goal_handle, "server_first_nonzero_current_published");
+        first_nonzero_current_event_published = true;
+      }
+      TimePoint last_current_command_time = Clock::now();
       while (rclcpp::ok()) {
         reason = detectInterrupt(goal_handle);
         if (reason != Interrupt::NONE) {
@@ -1867,9 +1931,22 @@ private:
         }
         const double moved_mm = std::abs(
           static_cast<double>(feedback.position) - static_cast<double>(start_position));
-        const bool current_command_published =
-          publishCurrent(static_cast<float>(current_for_this_action));
-        if (!first_nonzero_current_event_published && current_command_published) {
+        if (moved_mm >= max_acceleration_distance_mm_) {
+          acceleration_complete = true;
+          break;
+        }
+
+        const auto current_update_time = Clock::now();
+        const double current_elapsed_sec =
+          std::chrono::duration<double>(current_update_time - last_current_command_time).count();
+        commanded_current_a = static_cast<float>(shoot_belt::rampTowards(
+            commanded_current_a, current_for_this_action,
+            shoot_current_ramp_rate_a_per_sec_, current_elapsed_sec));
+        last_current_command_time = current_update_time;
+        if (!publishCurrent(commanded_current_a)) {
+          throw Interrupt::INTERNAL_ERROR;
+        }
+        if (!first_nonzero_current_event_published && commanded_current_a > 0.0F) {
           publishTimingEvent(goal_handle, "server_first_nonzero_current_published");
           first_nonzero_current_event_published = true;
         }
@@ -1878,10 +1955,6 @@ private:
         sendActionFeedback(
           goal_handle, 3U, progress,
           "Accelerating: delta position=" + std::to_string(moved_mm) + " mm");
-        if (moved_mm >= max_acceleration_distance_mm_) {
-          acceleration_complete = true;
-          break;
-        }
         std::this_thread::sleep_for(control_period_);
       }
       if (!acceleration_complete) {
@@ -2015,6 +2088,8 @@ private:
   }
 
   double shoot_current_a_{0.0};
+  double shoot_current_initial_a_{5.0};
+  double shoot_current_ramp_rate_a_per_sec_{70.0};
   double min_shoot_current_a_{0.1};
   double max_shoot_current_a_{80.0};
   double max_acceleration_distance_mm_{585.0};
@@ -2032,7 +2107,10 @@ private:
   double position_stable_time_sec_{0.1};
   double position_return_timeout_sec_{5.0};
   double origin_return_interval_mm_{1125.0};
+  bool origin_return_velocity_ramp_enabled_{false};
   double origin_return_velocity_rad_s_{15.0};
+  double origin_return_initial_velocity_rad_s_{5.0};
+  double origin_return_velocity_ramp_rate_rad_s2_{30.0};
   double origin_return_position_stable_time_sec_{0.1};
   double origin_return_position_tolerance_mm_{3.0};
   double origin_reverse_motion_threshold_mm_{0.1};

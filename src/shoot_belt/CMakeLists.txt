@@ -87,6 +87,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_origin_return test/test_origin_return.cpp)
   target_include_directories(test_origin_return PRIVATE include)
+
+  ament_add_gtest(test_command_ramp test/test_command_ramp.cpp)
+  target_include_directories(test_command_ramp PRIVATE include)
 endif()
 
 ament_export_include_directories(include)

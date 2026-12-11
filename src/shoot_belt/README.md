@@ -106,7 +106,7 @@ ros2 run joy joy_node
 
 /shoot_belt/reset_origin (std_srvs/srv/Trigger)から手動初期化を要求します。RESETは起動時の自動座標リセットが終了した後、RESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから受け付け、Action実行中・非常停止中・RESET処理中は拒否します。現行target_guiは状態値6=RESET_REQUIREDに未対応のため、起動直後の状態からはGUIのRESETボタンではなくROS 2サービスを直接呼び出してください。コマンドは ros2 service call /shoot_belt/reset_origin std_srvs/srv/Trigger "{}" です。手動RESETとAction正常完了時は、従来どおり速度制御による原点復帰を実行し、原点リセット後に位置制御モード2で0 mmを保持します。
 
-通常のActionでは、最初に位置・モードのフィードバックを確認し、電流制御モード0でYAML指定の電流を指令します。開始位置からの移動距離が max_acceleration_distance_mm に達したら電流を0 Aにし、ブレーキモード3へ切り替えて0x210の速度フィードバックで停止を確認します。その後、以下の速度制御による原点復帰へ進みます。手動RESETでは射出加速を行わず、最初にブレーキモード3と0x210で停止を確認してから、同じ原点復帰へ進みます。
+通常のActionでは、最初に位置・モードのフィードバックを確認し、電流制御モード0へ切り替えます。電流指令は shoot_current_initial_a から開始し、shoot_current_ramp_rate_a_per_sec [A/s] の傾きで shoot_current_a まで増加させます。目標値が初期値より小さい場合は目標値を初期指令値として使用します。開始位置からの移動距離が max_acceleration_distance_mm に達したら電流を0 Aに即時変更し、ブレーキモード3へ切り替えて0x210の速度フィードバックで停止を確認します。その後、以下の速度制御による原点復帰へ進みます。手動RESETでは射出加速を行わず、最初にブレーキモード3と0x210で停止を確認してから、同じ原点復帰へ進みます。
 
 ### 速度制御による原点復帰
 
@@ -114,13 +114,15 @@ max_acceleration_distance_mm を窓幅、origin_return_interval_mm を窓の間�
 
 n * origin_return_interval_mm ～ n * origin_return_interval_mm + max_acceleration_distance_mm (n >= 0)
 
-現在位置が窓の中ならその窓を選び、窓の間にいる場合は現在位置より先にある次の窓を選びます。正方向をプラスとして、速度モード1で +origin_return_velocity_rad_s を指令し、選択した窓に入るまで進みます。窓に到達した時点で同じ絶対値の負速度へ反転します。正方向の移動中に窓全体を通過した場合は、その位置から次の窓を選び直します。
+現在位置が窓の中ならその窓を選び、窓の間にいる場合は現在位置より先にある次の窓を選びます。origin_return_velocity_ramp_enabled が true の場合、正方向をプラスとして速度モード1で origin_return_initial_velocity_rad_s から開始し、origin_return_velocity_ramp_rate_rad_s2 [rad/s^2] の傾きで +origin_return_velocity_rad_s まで増速します。窓に到達した時点では、現在の速度指令値から同じ傾きで負方向へ反転し、0 rad/sを経由して -origin_return_velocity_rad_s まで変化します。既に窓内にいる場合は負方向の初期速度から開始します。false の場合は、従来どおり最初から正負それぞれの最終速度を指令し、反転も即時に行います。正方向の移動中に窓全体を通過した場合は、その位置から次の窓を選び直します。ランプを有効にするときだけ origin_return_initial_velocity_rad_s は最終速度以下、origin_return_velocity_ramp_rate_rad_s2 は正の値にしてください。
 
-逆方向へ移動したことを位置フィードバックで確認した後、直近 origin_return_position_stable_time_sec 秒間の位置サンプルの最大値と最小値の差が origin_return_position_tolerance_mm 以下になった場合に停止と判定します。初期値は角速度15 rad/s、安定時間0.1 s、位置変動許容値3 mmです。逆方向への実移動確認には origin_reverse_motion_threshold_mm を使用します。
+逆方向へ移動したことを位置フィードバックで確認した後、直近 origin_return_position_stable_time_sec 秒間の位置サンプルの最大値と最小値の差が origin_return_position_tolerance_mm 以下になった場合に停止と判定します。現在のYAML設定例は最終角速度30 rad/s、速度ランプOFF、安定時間0.1 s、位置変動許容値5 mmです。速度ランプをONにする場合は、初期角速度と角加速度指令も設定します。逆方向への実移動確認には origin_reverse_motion_threshold_mm を使用します。
 
 停止判定後は速度指令0 rad/sを送り、ブレーキモード3に切り替えます。従来どおりCAN ID 0x210の速度フィードバックで停止を確認した後、位置目標0 mmをプリロードし、CAN ID 0x140へ1を送信して原点をリセットします。リセット指令後に受信した位置フィードバックが0 mm付近で安定したことを確認し、位置制御モード2へ切り替えて0 mmを保持します。Action完了時も手動RESET時も、この原点リセットを実施します。
 
 正方向で窓へ到達するまでのタイムアウトは origin_approach_timeout_sec、逆方向で位置が安定するまでのタイムアウトは origin_return_timeout_sec、原点リセット後の0 mm確認は origin_reset_timeout_sec で管理します。ブレーキ確認には従来の brake_timeout_sec と velocity_feedback_timeout_sec も適用します。いずれかのタイムアウト、停止要求、非常停止、Action cancel、フィードバック異常が発生した場合は原点復帰を中止し、ブレーキモード3と電流指令0 Aを指令します。異常後は手動RESETが成功するまでActionを受け付けません。
+
+電流ランプと、origin_return_velocity_ramp_enabled=true の場合の速度ランプは steady_clock による実経過時間から各周期の指令値を計算するため、制御周期に多少の揺らぎがあっても設定した増加率を基準に変化します。速度ランプのON/OFFは電流ランプに影響しません。停止・CANCEL・STOP・非常停止・異常時の0指令とブレーキ指令にはランプを適用せず、従来どおり即時送信します。
 
 origin_return_interval_mm と max_acceleration_distance_mm の例として、間隔1500 mm・窓幅500 mmなら、窓は0～500 mm、1500～2000 mm、3000～3500 mm、…となります。
 

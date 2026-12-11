@@ -4,9 +4,16 @@ shoot_belt_sequence:
   ros__parameters:
     # ===== 射出シーケンス・安全制限 =====
 
-    # 通常の射出シーケンスで使用する電流指令 [A]。
+    # 通常の射出シーケンスで使用する最終電流指令値 [A]。
     # min_shoot_current_a ～ max_shoot_current_a の範囲外ではシーケンスを受け付けない。
     shoot_current_a: 40.0
+
+    # 射出開始時の電流指令値 [A]。最終指令値より大きい場合は最終値を初期値として使用する。
+    shoot_current_initial_a: 5.0
+
+    # 射出電流の増加速度 [A/s]。実際の経過時間を使って各周期の指令値を更新する。
+    # 例: 5 A から 40 A なら約 0.5 秒で到達する。
+    shoot_current_ramp_rate_a_per_sec: 70.0
 
     # 射出シーケンスで許可する電流指令の下限 [A]。
     min_shoot_current_a: 0.1
@@ -16,16 +23,28 @@ shoot_belt_sequence:
 
     # 射出時は加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
     # 原点復帰時は、各復帰窓の幅としても使用する。
-    max_acceleration_distance_mm: 530.0 # 仮
+    max_acceleration_distance_mm: 500.0 # 仮
 
     # 原点復帰窓の基準間隔 [mm]。
     # n * interval ～ n * interval + max_acceleration_distance_mm の窓を n>=0 で作る。
     # 現在位置が窓の中ならその窓で反転し、窓の間なら次の窓まで正方向へ進む。
     origin_return_interval_mm: 1432.56
 
-    # 原点復帰時の正逆方向の角速度指令の絶対値 [rad/s]。
+    # 原点復帰時の速度指令にランプ制御を適用するか。
+    # false: 最初から最終速度を指令。true: 初期速度から設定した角加速度で増速。
+    origin_return_velocity_ramp_enabled: false
+
+    # 原点復帰時の正逆方向の最終角速度指令の絶対値 [rad/s]。
     # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
     origin_return_velocity_rad_s: 30.0
+
+    # 原点復帰を開始するときの角速度指令の絶対値 [rad/s]。
+    # 最終角速度より大きい場合は最終角速度を初期値として使用する。
+    origin_return_initial_velocity_rad_s: 30.0
+
+    # 原点復帰時の角速度指令の変化率 [rad/s^2]。
+    # 反転時は現在の指令値から0 rad/sを経由して反対方向へ変化させる。
+    origin_return_velocity_ramp_rate_rad_s2: 0.0
 
     # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
     origin_return_position_stable_time_sec: 0.1
