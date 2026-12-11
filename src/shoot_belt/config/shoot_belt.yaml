@@ -25,7 +25,7 @@ shoot_belt_sequence:
 
     # 原点復帰時の正逆方向の角速度指令の絶対値 [rad/s]。
     # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
-    origin_return_velocity_rad_s: 20.0
+    origin_return_velocity_rad_s: 30.0
 
     # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
     origin_return_position_stable_time_sec: 0.1

@@ -102,9 +102,9 @@ ros2 run joy joy_node
 
 ## 原点初期化と通常シーケンス
 
-ノード起動時には原点初期化を自動実行しません。起動直後はRESET_REQUIREDとし、電流指令0 A・ブレーキモード3を周期的に送信します。位置フィードバックを受信できてもREADYには遷移せず、手動RESETが成功するまで/shoot_belt/executeを受け付けません。
+ノード起動時は、まずRESET_REQUIREDのまま電流指令0 A・ブレーキモード3を送信します。CANフィードバックが新鮮であることとブレーキモードを確認した後、CAN ID 0x140へ原点リセット指令を送信し、位置フィードバックが0 mm付近で確認できない場合は設定間隔で再送しながら、リセット指令後の位置フィードバックが0 mm付近で安定したことを確認します。この起動時処理は現在位置の座標を0 mmに設定するだけであり、速度指令・位置目標指令・位置制御モードへの切り替えは行いません。確認完了後もREADYには遷移せず、RESET_REQUIREDのまま電流指令0 A・ブレーキモード3を維持し、手動RESETを待ちます。フィードバック異常や確認タイムアウトの場合もRESET_REQUIREDのままブレーキで待機し、手動RESETを必要とします。
 
-/shoot_belt/reset_origin (std_srvs/srv/Trigger)から手動初期化を要求します。RESETはRESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから受け付け、Action実行中・非常停止中・RESET処理中は拒否します。現行target_guiは状態値6=RESET_REQUIREDに未対応のため、起動直後の状態からはGUIのRESETボタンではなくROS 2サービスを直接呼び出してください。コマンドは ros2 service call /shoot_belt/reset_origin std_srvs/srv/Trigger "{}" です。Action正常完了時と手動RESET時は、どちらも同じ速度制御による原点復帰を実行します。
+/shoot_belt/reset_origin (std_srvs/srv/Trigger)から手動初期化を要求します。RESETは起動時の自動座標リセットが終了した後、RESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから受け付け、Action実行中・非常停止中・RESET処理中は拒否します。現行target_guiは状態値6=RESET_REQUIREDに未対応のため、起動直後の状態からはGUIのRESETボタンではなくROS 2サービスを直接呼び出してください。コマンドは ros2 service call /shoot_belt/reset_origin std_srvs/srv/Trigger "{}" です。手動RESETとAction正常完了時は、従来どおり速度制御による原点復帰を実行し、原点リセット後に位置制御モード2で0 mmを保持します。
 
 通常のActionでは、最初に位置・モードのフィードバックを確認し、電流制御モード0でYAML指定の電流を指令します。開始位置からの移動距離が max_acceleration_distance_mm に達したら電流を0 Aにし、ブレーキモード3へ切り替えて0x210の速度フィードバックで停止を確認します。その後、以下の速度制御による原点復帰へ進みます。手動RESETでは射出加速を行わず、最初にブレーキモード3と0x210で停止を確認してから、同じ原点復帰へ進みます。
 

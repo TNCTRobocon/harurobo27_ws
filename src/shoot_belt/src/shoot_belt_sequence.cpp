@@ -213,20 +213,46 @@ public:
 
     RCLCPP_WARN(
       get_logger(),
-      "Startup interlock active: origin is not initialized; "
-      "Action goals are disabled until manual RESET succeeds");
+      "Startup interlock active: automatic coordinate reset will run in BRAKE mode; "
+      "Action goals remain disabled until manual RESET succeeds");
     // This command is repeated by updateOperationState() while RESET_REQUIRED.
     publishMode(3U);
     publishCurrent(0.0F);
+
+    // Reserve origin initialization before the executor starts servicing requests.
+    // The startup reset only changes the coordinate origin; it never performs
+    // velocity-based return and never transitions the controller to READY.
+    origin_initialization_active_.store(true);
+    startup_initialization_timer_ = create_wall_timer(
+      100ms,
+      [this]() {
+        startup_initialization_timer_->cancel();
+        try {
+          startup_initialization_thread_ = std::thread(
+            [this]() {initializeStartupOrigin();});
+        } catch (const std::exception & e) {
+          origin_initialization_active_.store(false);
+          publishMode(3U);
+          publishCurrent(0.0F);
+          RCLCPP_ERROR(
+            get_logger(), "Failed to start startup origin-reset worker: %s", e.what());
+        }
+      });
   }
 
   ~ShootBeltController() override
   {
     shutdown_requested_.store(true);
+    if (startup_initialization_timer_) {
+      startup_initialization_timer_->cancel();
+    }
     if (rclcpp::ok()) {
       get_node_base_interface()->get_context()->remove_pre_shutdown_callback(
         shutdown_callback_handle_);
       commandBrakeImmediately();
+    }
+    if (startup_initialization_thread_.joinable()) {
+      startup_initialization_thread_.join();
     }
     if (worker_thread_.joinable()) {
       worker_thread_.join();
@@ -572,6 +598,8 @@ private:
         response->message = "Controller is shutting down";
       } else if (operation_state_ == OperationState::RESETTING) {
         response->message = "Origin initialization is already in progress";
+      } else if (origin_initialization_active_.load()) {
+        response->message = "Startup origin reset is still in progress";
       } else if (active_.load()) {
         response->message = "Cannot reset origin while an Action is active";
       } else if (emergency_stop_active_.load()) {
@@ -1659,6 +1687,78 @@ private:
     return true;
   }
 
+  void initializeStartupOrigin()
+  {
+    Interrupt reason = Interrupt::NONE;
+    try {
+      // Wait for fresh position/mode feedback before issuing the coordinate reset.
+      const auto feedback_deadline = Clock::now() +
+        std::chrono::duration<double>(startup_feedback_timeout_sec_);
+      while (rclcpp::ok() && Clock::now() < feedback_deadline) {
+        if (!startupCanContinue(reason)) {
+          throw reason;
+        }
+        if (feedbackIsFresh(getFeedbackSnapshot())) {
+          break;
+        }
+        std::this_thread::sleep_for(control_period_);
+      }
+      if (!feedbackIsFresh(getFeedbackSnapshot())) {
+        reason = rclcpp::ok() ? Interrupt::FEEDBACK_TIMEOUT : Interrupt::SHUTDOWN;
+        throw reason;
+      }
+
+      // Keep the motor in BRAKE mode and clear the current setpoint.
+      if (!publishMode(3U) || !publishCurrent(0.0F)) {
+        reason = Interrupt::INTERNAL_ERROR;
+        throw reason;
+      }
+      if (!startupCommandModeAndWait(3U, false, 0.0F, reason)) {
+        throw reason;
+      }
+
+      // CAN ID 0x140 only resets the position coordinate to 0 mm.
+      // No velocity command, position target, or position-control mode is issued.
+      const auto reset_request_time = Clock::now();
+      if (!publishOriginReset()) {
+        reason = Interrupt::INTERNAL_ERROR;
+        throw reason;
+      }
+      if (!waitForOriginResetFeedback(nullptr, reset_request_time, reason)) {
+        throw reason;
+      }
+
+      RCLCPP_INFO(
+        get_logger(),
+        "Startup coordinate reset confirmed at 0 mm; staying in RESET_REQUIRED "
+        "with BRAKE mode and 0 A until manual RESET");
+    } catch (Interrupt caught) {
+      reason = caught;
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(get_logger(), "Startup origin-reset exception: %s", e.what());
+      reason = Interrupt::INTERNAL_ERROR;
+    } catch (...) {
+      RCLCPP_ERROR(get_logger(), "Unknown startup origin-reset exception");
+      reason = Interrupt::INTERNAL_ERROR;
+    }
+
+    // Regardless of success/failure, startup remains interlocked in RESET_REQUIRED.
+    // updateOperationState() continues repeating BRAKE mode and 0 A.
+    if (rclcpp::ok()) {
+      publishMode(3U);
+      publishCurrent(0.0F);
+    }
+    origin_initialization_active_.store(false);
+
+    if (reason != Interrupt::NONE) {
+      RCLCPP_ERROR(
+        get_logger(),
+        "Startup coordinate reset did not complete: %s. "
+        "Controller remains in RESET_REQUIRED; manual RESET is required.",
+        interruptText(reason).c_str());
+    }
+  }
+
   bool initializeOrigin(std::string & failure_reason)
   {
     Interrupt reason = Interrupt::NONE;
@@ -1973,6 +2073,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr operation_state_pub_;
   rclcpp::TimerBase::SharedPtr operation_state_timer_;
+  rclcpp::TimerBase::SharedPtr startup_initialization_timer_;
   rclcpp::Service<shoot_belt::srv::ManualCurrent>::SharedPtr manual_current_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_origin_service_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr position_sub_;
@@ -1988,6 +2089,7 @@ private:
   OperationState operation_state_{OperationState::RESET_REQUIRED};
   std::mutex worker_mutex_;
   std::thread worker_thread_;
+  std::thread startup_initialization_thread_;
   rclcpp::PreShutdownCallbackHandle shutdown_callback_handle_;
   std::atomic<bool> initialization_complete_{false};
   std::atomic<bool> origin_initialization_active_{false};
