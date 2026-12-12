@@ -11,6 +11,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -988,9 +989,34 @@ private:
 
   bool readTerminalLine(std::string & line)
   {
+    // `ros2 launch` connects a launched node's stdin to an internal pipe and
+    // does not forward keyboard input to that pipe. Prefer the controlling
+    // terminal in that case, while retaining stdin for direct/piped execution.
+    int input_fd = STDIN_FILENO;
+    bool close_input_fd = false;
+    if (::isatty(input_fd) == 0) {
+      const int terminal_fd = ::open("/dev/tty", O_RDONLY | O_CLOEXEC);
+      if (terminal_fd >= 0) {
+        input_fd = terminal_fd;
+        close_input_fd = true;
+      }
+    }
+
+    struct ScopedFileDescriptor
+    {
+      int fd;
+      ~ScopedFileDescriptor()
+      {
+        if (fd >= 0) {
+          ::close(fd);
+        }
+      }
+    } input_fd_guard{close_input_fd ? input_fd : -1};
+
+    line.clear();
     while (!node_shutting_down_.load()) {
       pollfd descriptor{};
-      descriptor.fd = STDIN_FILENO;
+      descriptor.fd = input_fd;
       descriptor.events = POLLIN;
 
       const int result = ::poll(&descriptor, 1, 200);
@@ -1004,11 +1030,31 @@ private:
         RCLCPP_ERROR(get_logger(), "Polling terminal input failed: %s", std::strerror(errno));
         return false;
       }
+
       if ((descriptor.revents & POLLIN) != 0) {
-        return static_cast<bool>(std::getline(std::cin, line));
-      }
-      if ((descriptor.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+        // Read one character at a time so that multiple lines pasted into a
+        // pipe are not consumed and discarded with the first line.
+        char character = '\0';
+        const ssize_t bytes_read = ::read(input_fd, &character, 1U);
+        if (bytes_read == 1) {
+          if (character == '\n' || character == '\r') {
+            return true;
+          }
+          line.push_back(character);
+          continue;
+        }
+        if (bytes_read == 0) {
+          return !line.empty();
+        }
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+          continue;
+        }
+        RCLCPP_ERROR(get_logger(), "Reading terminal input failed: %s", std::strerror(errno));
         return false;
+      }
+
+      if ((descriptor.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+        return !line.empty();
       }
     }
     return false;
