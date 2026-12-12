@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -49,6 +50,8 @@ public:
     action_name_ = declare_parameter<std::string>("action_name", "/shoot_belt/execute");
     timing_event_topic_ = declare_parameter<std::string>(
       "timing_event_topic", "/shoot_belt/timing_event");
+    action_current_setpoint_topic_ = declare_parameter<std::string>(
+      "action_current_setpoint_topic", "/shoot_belt/action_current_setpoint");
     can_interface_ = declare_parameter<std::string>("can_interface", "can0");
     can_error_log_path_ = declare_parameter<std::string>(
       "can_error_log_path", "/tmp/shoot_belt_measurement_can_rx_error.log");
@@ -97,6 +100,10 @@ public:
     timing_event_sub_ = create_subscription<std_msgs::msg::String>(
       timing_event_topic_, rclcpp::QoS(100),
       std::bind(&ShootBeltMeasurement::onTimingEvent, this, std::placeholders::_1));
+    action_current_setpoint_sub_ = create_subscription<std_msgs::msg::String>(
+      action_current_setpoint_topic_, rclcpp::QoS(10),
+      std::bind(
+        &ShootBeltMeasurement::onActionCurrentSetpoint, this, std::placeholders::_1));
     result_finalize_timer_ = create_wall_timer(
       std::chrono::milliseconds(100),
       std::bind(&ShootBeltMeasurement::finalizePendingResult, this));
@@ -160,6 +167,7 @@ private:
   struct MeasurementSnapshot
   {
     bool have_current_can{false};
+    bool have_command_current{false};
     bool have_position_change{false};
     bool have_position_confirmation{false};
     bool goal_accepted{false};
@@ -180,7 +188,8 @@ private:
     double position_at_action_start_mm{0.0};
     double velocity_at_action_start_rad_s{0.0};
     double position_at_current_can_mm{0.0};
-    double current_a{0.0};
+    double initial_current_a{0.0};
+    double command_current_a{0.0};
     double measurement_position_mm{0.0};
     bool have_angular_velocity_at_position{false};
     double angular_velocity_at_position_rad_s{0.0};
@@ -225,6 +234,55 @@ private:
   {
     timing_events_.push_back(
       TimingEvent{goal_uuid, event_name, steadyTimeNanoseconds(event_time)});
+  }
+
+  void applyCommandCurrentForGoalLocked(const std::string & goal_uuid)
+  {
+    const auto it = action_current_setpoints_.find(goal_uuid);
+    if (it == action_current_setpoints_.end()) {
+      return;
+    }
+    have_command_current_ = true;
+    command_current_a_ = it->second;
+  }
+
+  void onActionCurrentSetpoint(const std_msgs::msg::String::SharedPtr message)
+  {
+    const auto separator = message->data.find('|');
+    if (separator == std::string::npos || separator == 0U ||
+      separator + 1U >= message->data.size())
+    {
+      RCLCPP_WARN(get_logger(), "Ignoring malformed Action current-setpoint message");
+      return;
+    }
+
+    const std::string goal_uuid = message->data.substr(0, separator);
+    const std::string value_text = message->data.substr(separator + 1U);
+    double current_setpoint_a = 0.0;
+    try {
+      std::size_t parsed_characters = 0U;
+      current_setpoint_a = std::stod(value_text, &parsed_characters);
+      if (parsed_characters != value_text.size() ||
+        !std::isfinite(current_setpoint_a) || current_setpoint_a < 0.0)
+      {
+        throw std::invalid_argument("invalid current setpoint");
+      }
+    } catch (const std::exception &) {
+      RCLCPP_WARN(get_logger(), "Ignoring Action current-setpoint message with invalid value");
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (!timing_capture_active_) {
+      return;
+    }
+    action_current_setpoints_[goal_uuid] = current_setpoint_a;
+    if (goal_uuid == measurement_goal_uuid_) {
+      applyCommandCurrentForGoalLocked(goal_uuid);
+      RCLCPP_INFO(
+        get_logger(), "Action command-current setpoint captured: %.4f A",
+        command_current_a_);
+    }
   }
 
   void onTimingEvent(const std_msgs::msg::String::SharedPtr message)
@@ -350,7 +408,10 @@ private:
         return;
       }
       timing_events_.clear();
+      action_current_setpoints_.clear();
       measurement_goal_uuid_.clear();
+      have_command_current_ = false;
+      command_current_a_ = 0.0;
       pending_result_valid_ = false;
       service_request_time_ = service_received_time;
       have_service_request_time_ = true;
@@ -442,6 +503,8 @@ private:
 
       rows_.clear();
       have_current_can_ = false;
+      have_command_current_ = false;
+      command_current_a_ = 0.0;
       action_to_current_can_socketcan_receive_ms_ = 0.0;
       have_position_change_ = false;
       have_position_confirmation_ = false;
@@ -492,6 +555,7 @@ private:
           std::lock_guard<std::mutex> lock(data_mutex_);
           measurement_goal_uuid_ = goal_uuid;
           goal_accepted_ = true;
+          applyCommandCurrentForGoalLocked(goal_uuid);
           recordTimingEventLocked(
             goal_uuid, "client_goal_response_received", response_time);
         }
@@ -545,6 +609,7 @@ private:
           std::lock_guard<std::mutex> lock(data_mutex_);
           if (!result_goal_uuid.empty()) {
             measurement_goal_uuid_ = result_goal_uuid;
+            applyCommandCurrentForGoalLocked(result_goal_uuid);
           }
           recordTimingEventLocked(
             measurement_goal_uuid_, "client_action_result_received", result_received_time);
@@ -924,6 +989,7 @@ private:
       action_result_reason_ = reason;
 
       snapshot.have_current_can = have_current_can_;
+      snapshot.have_command_current = have_command_current_;
       snapshot.have_position_change = have_position_change_;
       snapshot.have_position_confirmation = have_position_confirmation_;
       snapshot.goal_accepted = goal_accepted_;
@@ -948,7 +1014,8 @@ private:
       snapshot.position_at_action_start_mm = position_at_action_start_mm_;
       snapshot.velocity_at_action_start_rad_s = velocity_at_action_start_rad_s_;
       snapshot.position_at_current_can_mm = position_at_current_can_mm_;
-      snapshot.current_a = current_can_a_;
+      snapshot.initial_current_a = current_can_a_;
+      snapshot.command_current_a = command_current_a_;
       snapshot.measurement_position_mm = measurement_position_mm_;
       snapshot.have_angular_velocity_at_position = have_angular_velocity_at_position_;
       snapshot.angular_velocity_at_position_rad_s = angular_velocity_at_position_rad_s_;
@@ -1104,6 +1171,9 @@ private:
     std::filesystem::create_directories(base_directory);
     const auto summary_path = base_directory / "summary.csv";
     const std::string expected_header =
+      "timestamp,initial_current_a,command_current_a,measurement_position_mm,"
+      "angular_velocity_rad_s,distance_m";
+    const std::string legacy_header =
       "timestamp,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m";
 
     const bool write_header = !std::filesystem::exists(summary_path) ||
@@ -1114,9 +1184,51 @@ private:
       if (!existing.is_open() || !std::getline(existing, actual_header)) {
         throw std::runtime_error("Could not read existing summary CSV header");
       }
-      if (actual_header != expected_header) {
+      if (actual_header == legacy_header) {
+        const auto temporary_path = std::filesystem::path(
+          summary_path.string() + ".migrating");
+        try {
+          std::ifstream legacy_input(summary_path);
+          std::ofstream migrated(temporary_path, std::ios::out | std::ios::trunc);
+          std::string line;
+          if (!legacy_input.is_open() || !migrated.is_open() ||
+            !std::getline(legacy_input, line) || line != legacy_header)
+          {
+            throw std::runtime_error("Could not reopen legacy summary.csv for migration");
+          }
+          migrated << expected_header << '\n';
+          while (std::getline(legacy_input, line)) {
+            if (line.empty()) {
+              migrated << '\n';
+              continue;
+            }
+            const auto first_separator = line.find(',');
+            const auto second_separator = first_separator == std::string::npos ?
+              std::string::npos : line.find(',', first_separator + 1U);
+            if (second_separator == std::string::npos) {
+              throw std::runtime_error("Legacy summary.csv contains a malformed data row");
+            }
+            // The old command_current_a column stored the first non-zero CAN
+            // command. Preserve that historical value as initial_current_a;
+            // command_current_a remains empty because it was not recorded.
+            line.insert(second_separator, ",");
+            migrated << line << '\n';
+          }
+          migrated.flush();
+          if (!legacy_input.eof() || !migrated.good()) {
+            throw std::runtime_error("Failed while migrating legacy summary.csv");
+          }
+          legacy_input.close();
+          migrated.close();
+          std::filesystem::rename(temporary_path, summary_path);
+        } catch (...) {
+          std::error_code remove_error;
+          std::filesystem::remove(temporary_path, remove_error);
+          throw;
+        }
+      } else if (actual_header != expected_header) {
         throw std::runtime_error(
-          "Existing summary.csv has a different header; refusing to append incompatible data");
+          "Existing summary.csv has an unsupported header; refusing to append incompatible data");
       }
     }
 
@@ -1130,9 +1242,11 @@ private:
     }
 
     output << csvEscape(formatSystemTime(snapshot.action_start_system)) << ','
-           << std::fixed << std::setprecision(6)
-           << snapshot.current_a << ','
-           << snapshot.measurement_position_mm << ',';
+           << std::fixed << std::setprecision(6);
+    writeOptional(output, snapshot.have_current_can, snapshot.initial_current_a);
+    output << ',';
+    writeOptional(output, snapshot.have_command_current, snapshot.command_current_a);
+    output << ',' << snapshot.measurement_position_mm << ',';
     if (snapshot.have_angular_velocity_at_position) {
       output << snapshot.angular_velocity_at_position_rad_s;
     }
@@ -1153,9 +1267,18 @@ private:
               << "       SHOOT BELT MEASUREMENT\n"
               << "========================================\n"
               << "日時             : "
-              << formatSystemTime(snapshot.action_start_system) << '\n'
-              << "指示電流         : " << snapshot.current_a << " A\n"
-              << "計測位置         : " << snapshot.measurement_position_mm << " mm\n";
+              << formatSystemTime(snapshot.action_start_system) << '\n';
+    if (snapshot.have_current_can) {
+      std::cout << "初期電流         : " << snapshot.initial_current_a << " A\n";
+    } else {
+      std::cout << "初期電流         : 取得できませんでした\n";
+    }
+    if (snapshot.have_command_current) {
+      std::cout << "指示電流         : " << snapshot.command_current_a << " A\n";
+    } else {
+      std::cout << "指示電流         : 取得できませんでした\n";
+    }
+    std::cout << "計測位置         : " << snapshot.measurement_position_mm << " mm\n";
 
     if (snapshot.have_angular_velocity_at_position) {
       std::cout << "計測角速度       : "
@@ -1265,7 +1388,7 @@ private:
         snapshot.have_current_can && snapshot.have_position_confirmation;
 
       summary << "action_start_local_time,goal_accepted,action_result_code,action_result_reason,"
-              << "initial_position_mm,initial_velocity_rad_s,current_can_a,"
+              << "initial_position_mm,initial_velocity_rad_s,initial_current_a,command_current_a,"
               << "action_to_current_can_socketcan_receive_ms,"
               << "position_at_current_can_mm,position_change_threshold_mm,"
               << "action_to_position_change_ms,current_can_to_position_change_ms,"
@@ -1295,7 +1418,9 @@ private:
       writeOptional(summary, snapshot.have_velocity_at_action_start,
         snapshot.velocity_at_action_start_rad_s);
       summary << ',';
-      writeOptional(summary, snapshot.have_current_can, snapshot.current_a);
+      writeOptional(summary, snapshot.have_current_can, snapshot.initial_current_a);
+      summary << ',';
+      writeOptional(summary, snapshot.have_command_current, snapshot.command_current_a);
       summary << ',';
       writeOptional(summary, snapshot.have_current_can,
         snapshot.action_to_current_can_socketcan_receive_ms);
@@ -1452,6 +1577,7 @@ private:
 
   std::string action_name_;
   std::string timing_event_topic_;
+  std::string action_current_setpoint_topic_;
   std::string can_interface_;
   std::string can_error_log_path_;
   std::string start_service_name_;
@@ -1475,6 +1601,7 @@ private:
   rclcpp::TimerBase::SharedPtr action_server_timer_;
   rclcpp::TimerBase::SharedPtr result_finalize_timer_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr timing_event_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr action_current_setpoint_sub_;
 
   std::mutex data_mutex_;
   bool waiting_for_action_server_{false};
@@ -1514,6 +1641,8 @@ private:
   double velocity_at_action_start_rad_s_{0.0};
   double position_at_current_can_mm_{0.0};
   double current_can_a_{0.0};
+  bool have_command_current_{false};
+  double command_current_a_{0.0};
   double action_to_current_can_socketcan_receive_ms_{0.0};
   int consecutive_position_change_samples_{0};
   double max_abs_velocity_rad_s_{0.0};
@@ -1523,6 +1652,7 @@ private:
   std::string action_result_code_{"UNKNOWN"};
   std::string action_result_reason_;
   std::string measurement_goal_uuid_;
+  std::unordered_map<std::string, double> action_current_setpoints_;
   std::string pending_result_code_;
   std::string pending_result_reason_;
   std::vector<TimingEvent> timing_events_;

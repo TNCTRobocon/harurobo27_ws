@@ -8,6 +8,7 @@ shoot_belt のサービス要求、Action送受信、サーバー内部の処理
 - サービス要求受信時刻と、Action Client API の Goal 送信直前時刻を個別に記録する。Action送信直前をAction基準時刻0とする。
 - shoot_belt Action ServerからGoal UUID付きの時刻イベントを受信し、サーバー受信・受理判断・受理後コールバック・実行スレッド開始を記録する。
 - サーバー内部の初期フィードバック確認、電流制御モード指令、モードフィードバック確認、最初の非ゼロ電流指令の各時刻を記録する。
+- shoot_belt が各Goal受理時にUUIDと紐付けて通知する、アクション開始時点で確定した最終指示電流を記録する。GUIによる後続の設定変更の影響は受けない。
 - Action Client側のGoal受理応答と、Action結果コールバック受信時刻を記録する。
 - can_interface（既定値 can0）を直接受信し、標準CAN ID 0x100、DLC=4のfloat32 little-endianフレームのうち、絶対値が current_zero_epsilon_a を超える最初の電流指令を検出する。初期化時の0 Aフレームは除外する。
 - 最初の非ゼロ電流CANフレーム受信時点の最新位置を基準にし、位置変化しきい値を連続サンプルで超えた場合に位置変化を確定する。
@@ -34,7 +35,7 @@ source install/setup.bash
 
 ## 起動・計測
 
-shoot_belt と shoot_belt_measurement は、今回のタイミング計測機能を含むバージョンに両方ともビルドしてください。shoot_belt は /shoot_belt/timing_event にGoal UUID付きのサーバーイベントを publish します。shoot_belt_measurement はこのイベントトピックを購読し、同時に同じ can0 を独立したSocketCANソケットで受信します。
+shoot_belt と shoot_belt_measurement は、今回の計測機能を含むバージョンに両方ともビルドしてください。shoot_belt は /shoot_belt/timing_event にGoal UUID付きのサーバーイベントを、/shoot_belt/action_current_setpoint にGoal UUIDと受理時点の最終指示電流をpublishします。shoot_belt_measurement は両トピックを購読し、同時に同じ can0 を独立したSocketCANソケットで受信します。
 
     source /opt/ros/jazzy/setup.bash
     cd ~/enemyrobot26_ws
@@ -56,8 +57,8 @@ Action完了後、shoot_belt_measurement を起動したターミナルに飛距
 
 実験一覧は ~/.ros/shoot_belt_measurement/summary.csv に追記します。従来の詳細計測CSVは ~/.ros/shoot_belt_measurement/<日時>/ に実験ごとに保存します。
 
-- ~/.ros/shoot_belt_measurement/summary.csv: 実験一覧。列は timestamp,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m。指示電流はCAN ID 0x100で受信した最初の非ゼロ指令値です。角速度はCAN ID 0x210の値を指定位置の通過時刻に合わせて補間します。
-- ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来の電流CAN受信・位置変化・最大速度などに加え、サービス受信→Action送信、Action送信→サーバーGoal受信、受理判断、実行開始、初期フィードバック確認、モード切替、最初の非ゼロ電流指令、Action結果受信までの区間時間を保存します。計測できなかった区間は空欄です。
+- ~/.ros/shoot_belt_measurement/summary.csv: 実験一覧。列は timestamp,initial_current_a,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m。initial_current_a はCAN ID 0x100で受信した最初の非ゼロ指令値、command_current_a はshoot_beltがGoal受理時に確定した最終指示電流です。既存CSVの旧 command_current_a 列は実際には初期電流だったため、次回保存時に initial_current_a へ移し、新しい command_current_a は過去分を空欄として履歴を維持します。
+- ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来の電流CAN受信・位置変化・最大速度などに加え、initial_current_a、command_current_a、サービス受信→Action送信、Action送信→サーバーGoal受信、受理判断、実行開始、初期フィードバック確認、モード切替、最初の非ゼロ電流指令、Action結果受信までの区間時間を保存します。計測できなかった値・区間は空欄です。
 - ~/.ros/shoot_belt_measurement/<日時>/events.csv: イベント名、Goal UUID、steady_clockのナノ秒時刻、サービス受信からの経過時間、Action送信からの経過時間を時系列で保存します。
 - ~/.ros/shoot_belt_measurement/<日時>/timeseries.csv: Action開始からの位置・速度のサンプル時刻と値。各行の updated_signal がその行を追加した信号（position または velocity）を示す。もう一方の値は最新サンプルを保持し、*_age_ms で古さを確認できます。
 

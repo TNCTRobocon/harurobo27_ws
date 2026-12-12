@@ -108,6 +108,8 @@ public:
     action_name_ = declare_parameter<std::string>("action_name", "/shoot_belt/execute");
     timing_event_topic_ = declare_parameter<std::string>(
       "timing_event_topic", "/shoot_belt/timing_event");
+    action_current_setpoint_topic_ = declare_parameter<std::string>(
+      "action_current_setpoint_topic", "/shoot_belt/action_current_setpoint");
     manual_current_service_name_ = declare_parameter<std::string>(
       "manual_current_service_name", "/shoot_belt/manual_current");
     reset_origin_service_name_ = declare_parameter<std::string>(
@@ -136,6 +138,8 @@ public:
     command_pub_ = create_publisher<shoot_belt::msg::ShootBeltCommand>(command_topic_, 20);
     timing_event_pub_ = create_publisher<std_msgs::msg::String>(
       timing_event_topic_, rclcpp::QoS(100));
+    action_current_setpoint_pub_ = create_publisher<std_msgs::msg::String>(
+      action_current_setpoint_topic_, rclcpp::QoS(10));
     manual_current_state_pub_ = create_publisher<std_msgs::msg::Float32>(
       manual_current_state_topic_, rclcpp::QoS(1).transient_local());
     operation_state_pub_ = create_publisher<std_msgs::msg::UInt8>(
@@ -336,6 +340,16 @@ private:
     }
   }
 
+  void publishActionCurrentSetpoint(
+    const rclcpp_action::GoalUUID & goal_id,
+    double current_setpoint_a)
+  {
+    std_msgs::msg::String message;
+    message.data = rclcpp_action::to_string(goal_id) + "|" +
+      std::to_string(current_setpoint_a);
+    action_current_setpoint_pub_->publish(message);
+  }
+
   void validateParameters()
   {
     const auto finite = [](double value) {return std::isfinite(value);};
@@ -442,6 +456,7 @@ private:
     const auto feedback = getFeedbackSnapshot();
     bool accepted = false;
     bool request_brake = false;
+    double accepted_current_setpoint_a = 0.0;
     {
       // This mutex serializes Goal acceptance with RESET and all safety-state
       // transitions. Only READY can atomically become RUNNING.
@@ -482,6 +497,7 @@ private:
         // Freeze the setpoint for this Action. GUI changes made afterward are
         // retained for the next shot and do not alter this one.
         active_shoot_current_a_ = shoot_current_a_;
+        accepted_current_setpoint_a = active_shoot_current_a_;
         active_.store(true);
         operation_state_ = OperationState::RUNNING;
         accepted = true;
@@ -500,6 +516,7 @@ private:
     operation_state_message.data =
       static_cast<uint8_t>(OperationState::RUNNING);
     operation_state_pub_->publish(operation_state_message);
+    publishActionCurrentSetpoint(goal_id, accepted_current_setpoint_a);
     publishTimingEvent(goal_id, "server_goal_accept_decision");
     return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
   }
@@ -2147,6 +2164,7 @@ private:
   std::string emergency_stop_topic_;
   std::string action_name_;
   std::string timing_event_topic_;
+  std::string action_current_setpoint_topic_;
   std::string manual_current_service_name_;
   std::string reset_origin_service_name_;
   std::string manual_current_state_topic_;
@@ -2158,6 +2176,7 @@ private:
   rclcpp::CallbackGroup::SharedPtr origin_reset_callback_group_;
   rclcpp::Publisher<shoot_belt::msg::ShootBeltCommand>::SharedPtr command_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_event_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr action_current_setpoint_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr operation_state_pub_;
   rclcpp::TimerBase::SharedPtr operation_state_timer_;
