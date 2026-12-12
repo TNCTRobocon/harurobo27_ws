@@ -8,8 +8,12 @@ shoot_belt_sequence:
     # min_shoot_current_a ～ max_shoot_current_a の範囲外ではシーケンスを受け付けない。
     shoot_current_a: 40.0
 
+    # 射出アクションの電流指令にランプ制御を適用するか。
+    # true: 初期電流から設定した変化率で増加。false: モード切替確認後に最終電流を直接指令。
+    shoot_current_ramp_enabled: true
+
     # 射出開始時の電流指令値 [A]。最終指令値より大きい場合は最終値を初期値として使用する。
-    shoot_current_initial_a: 5.0
+    shoot_current_initial_a: .0
 
     # 射出電流の増加速度 [A/s]。実際の経過時間を使って各周期の指令値を更新する。
     # 例: 5 A から 40 A なら約 0.5 秒で到達する。
@@ -36,7 +40,7 @@ shoot_belt_sequence:
 
     # 原点復帰時の正逆方向の最終角速度指令の絶対値 [rad/s]。
     # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
-    origin_return_velocity_rad_s: 30.0
+    origin_return_velocity_rad_s: 20.0
 
     # 原点復帰を開始するときの角速度指令の絶対値 [rad/s]。
     # 最終角速度より大きい場合は最終角速度を初期値として使用する。

@@ -42,6 +42,8 @@ public:
   : Node("shoot_belt_sequence")
   {
     shoot_current_a_ = declare_parameter<double>("shoot_current_a", 0.0);
+    shoot_current_ramp_enabled_ =
+      declare_parameter<bool>("shoot_current_ramp_enabled", true);
     shoot_current_initial_a_ = declare_parameter<double>("shoot_current_initial_a", 5.0);
     shoot_current_ramp_rate_a_per_sec_ =
       declare_parameter<double>("shoot_current_ramp_rate_a_per_sec", 70.0);
@@ -200,11 +202,12 @@ public:
       get_logger(),
       "Ready: action=%s, stop=%s, estop=%s, "
       "reset_origin_service=%s, command_topic=%s. "
-      "shoot_current=%.3f A (initial=%.3f A, ramp=%.3f A/s), "
+      "shoot_current=%.3f A (ramp=%s, initial=%.3f A, rate=%.3f A/s), "
       "origin_velocity=%.3f rad/s (ramp=%s, initial=%.3f rad/s, rate=%.3f rad/s^2)",
       action_name_.c_str(), stop_topic_.c_str(), emergency_stop_topic_.c_str(),
       reset_origin_service_name_.c_str(), command_topic_.c_str(),
-      shoot_current_a_, shoot_current_initial_a_, shoot_current_ramp_rate_a_per_sec_,
+      shoot_current_a_, shoot_current_ramp_enabled_ ? "enabled" : "disabled",
+      shoot_current_initial_a_, shoot_current_ramp_rate_a_per_sec_,
       origin_return_velocity_rad_s_,
       origin_return_velocity_ramp_enabled_ ? "enabled" : "disabled",
       origin_return_initial_velocity_rad_s_, origin_return_velocity_ramp_rate_rad_s2_);
@@ -341,10 +344,11 @@ private:
     {
       throw std::invalid_argument("Invalid min_shoot_current_a / max_shoot_current_a");
     }
-    if (!finite(shoot_current_initial_a_) || shoot_current_initial_a_ < 0.0 ||
+    if (shoot_current_ramp_enabled_ &&
+      (!finite(shoot_current_initial_a_) || shoot_current_initial_a_ < 0.0 ||
       shoot_current_initial_a_ > max_shoot_current_a_ ||
       !finite(shoot_current_ramp_rate_a_per_sec_) ||
-      shoot_current_ramp_rate_a_per_sec_ <= 0.0)
+      shoot_current_ramp_rate_a_per_sec_ <= 0.0))
     {
       throw std::invalid_argument(
         "Invalid shoot-current ramp settings: initial current must be non-negative and ramp rate positive");
@@ -1900,12 +1904,15 @@ private:
       }
       publishTimingEvent(goal_handle, "server_current_mode_feedback_confirmed");
 
-      sendActionFeedback(goal_handle, 3U, 0.1F, "Ramped-current acceleration started");
+      sendActionFeedback(
+        goal_handle, 3U, 0.1F, shoot_current_ramp_enabled_ ?
+        "Ramped-current acceleration started" : "Direct-current acceleration started");
       const auto acceleration_start = Clock::now();
       bool first_nonzero_current_event_published = false;
       bool acceleration_complete = false;
-      float commanded_current_a = static_cast<float>(
-        std::min(shoot_current_initial_a_, current_for_this_action));
+      float commanded_current_a = static_cast<float>(shoot_current_ramp_enabled_ ?
+        std::min(shoot_current_initial_a_, current_for_this_action) :
+        current_for_this_action);
       if (!publishCurrent(commanded_current_a)) {
         throw Interrupt::INTERNAL_ERROR;
       }
@@ -1939,9 +1946,11 @@ private:
         const auto current_update_time = Clock::now();
         const double current_elapsed_sec =
           std::chrono::duration<double>(current_update_time - last_current_command_time).count();
-        commanded_current_a = static_cast<float>(shoot_belt::rampTowards(
-            commanded_current_a, current_for_this_action,
-            shoot_current_ramp_rate_a_per_sec_, current_elapsed_sec));
+        if (shoot_current_ramp_enabled_) {
+          commanded_current_a = static_cast<float>(shoot_belt::rampTowards(
+              commanded_current_a, current_for_this_action,
+              shoot_current_ramp_rate_a_per_sec_, current_elapsed_sec));
+        }
         last_current_command_time = current_update_time;
         if (!publishCurrent(commanded_current_a)) {
           throw Interrupt::INTERNAL_ERROR;
@@ -2088,6 +2097,7 @@ private:
   }
 
   double shoot_current_a_{0.0};
+  bool shoot_current_ramp_enabled_{true};
   double shoot_current_initial_a_{5.0};
   double shoot_current_ramp_rate_a_per_sec_{70.0};
   double min_shoot_current_a_{0.1};
