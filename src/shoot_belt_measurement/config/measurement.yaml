@@ -20,6 +20,11 @@ shoot_belt_measurement_node:
     initial_feedback_max_age_sec: 0.2
     current_zero_epsilon_a: 0.001
 
-    # Detect movement relative to the position sampled at first non-zero current CAN.
+    # Position-change threshold [mm] applied to both reference points:
+    # - first non-zero current CAN received (existing CAN-relative measurements)
+    # - first non-zero current command published by shoot_belt (new publish-relative measurement)
     position_change_threshold_mm: 10.0
+
+    # Number of consecutive position samples above the threshold required for confirmation.
+    # The first threshold-crossing sample and the confirmation sample are recorded separately.
     position_change_confirmation_samples: 3

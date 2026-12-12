@@ -285,6 +285,120 @@ private:
     }
   }
 
+  void updatePublishBasedPositionChangeLocked(const TimedValue & sample)
+  {
+    if (!have_current_publish_position_ ||
+      have_publish_position_change_confirmation_ ||
+      sample.time <= current_publish_time_ ||
+      sample.time <= publish_position_last_processed_time_)
+    {
+      return;
+    }
+
+    publish_position_last_processed_time_ = sample.time;
+    const double displacement_mm = std::abs(
+      static_cast<double>(sample.value) - current_publish_position_mm_);
+
+    if (displacement_mm >= position_change_threshold_mm_) {
+      if (publish_position_change_consecutive_samples_ == 0) {
+        publish_position_change_candidate_time_ = sample.time;
+      }
+      ++publish_position_change_consecutive_samples_;
+
+      if (publish_position_change_consecutive_samples_ >=
+        position_change_confirmation_samples_)
+      {
+        have_publish_position_change_confirmation_ = true;
+        recordTimingEventLocked(
+          measurement_goal_uuid_, "client_position_change_threshold_crossed",
+          publish_position_change_candidate_time_);
+        recordTimingEventLocked(
+          measurement_goal_uuid_, "client_position_change_confirmed", sample.time);
+
+        RCLCPP_INFO(
+          get_logger(),
+          "Position change from first non-zero current publish confirmed: "
+          "delta=%.4f mm, first crossing=%.3f ms, confirmation=%.3f ms",
+          displacement_mm,
+          elapsedMilliseconds(current_publish_time_,
+            publish_position_change_candidate_time_),
+          elapsedMilliseconds(current_publish_time_, sample.time));
+      }
+    } else {
+      // Require the configured number of consecutive samples. A transient
+      // threshold crossing that falls back is not counted as a confirmed move.
+      publish_position_change_consecutive_samples_ = 0;
+    }
+  }
+
+  void initializePublishBasedPositionChangeLocked(const std::string & goal_uuid)
+  {
+    if (have_current_publish_position_ || publish_position_baseline_attempted_ ||
+      goal_uuid.empty())
+    {
+      return;
+    }
+
+    const auto event = std::find_if(
+      timing_events_.begin(), timing_events_.end(),
+      [&goal_uuid](const TimingEvent & candidate) {
+        return candidate.goal_uuid == goal_uuid &&
+          candidate.event_name == "server_first_nonzero_current_published";
+      });
+    if (event == timing_events_.end()) {
+      return;
+    }
+
+    publish_position_baseline_attempted_ = true;
+    current_publish_time_ = SteadyTime(
+      std::chrono::duration_cast<SteadyClock::duration>(
+        std::chrono::nanoseconds(event->steady_time_ns)));
+
+    const auto baseline = std::find_if(
+      position_history_.rbegin(), position_history_.rend(),
+      [this](const TimedValue & sample) {
+        return sample.time <= current_publish_time_;
+      });
+    if (baseline == position_history_.rend()) {
+      RCLCPP_WARN(
+        get_logger(),
+        "No position feedback sample at or before the first non-zero current publish; "
+        "publish-to-position-change timing is unavailable");
+      return;
+    }
+
+    const double baseline_age_sec = std::chrono::duration<double>(
+      current_publish_time_ - baseline->time).count();
+    if (baseline_age_sec < 0.0 ||
+      baseline_age_sec > initial_feedback_max_age_sec_)
+    {
+      RCLCPP_WARN(
+        get_logger(),
+        "Position feedback at first non-zero current publish is stale (%.3f s); "
+        "publish-to-position-change timing is unavailable",
+        baseline_age_sec);
+      return;
+    }
+
+    have_current_publish_position_ = true;
+    current_publish_position_mm_ = static_cast<double>(baseline->value);
+    publish_position_last_processed_time_ = current_publish_time_;
+
+    // A timing event can arrive after later CAN position samples because the
+    // timing topic and SocketCAN receiver are independent paths. Replay retained
+    // samples after the exact publish timestamp so early movement is not missed.
+    for (const auto & sample : position_history_) {
+      updatePublishBasedPositionChangeLocked(sample);
+    }
+
+    RCLCPP_INFO(
+      get_logger(),
+      "Position baseline at first non-zero current publish: %.4f mm "
+      "(sample age %.3f ms, threshold %.3f mm)",
+      current_publish_position_mm_, baseline_age_sec * 1000.0,
+      position_change_threshold_mm_);
+  }
+
   void onTimingEvent(const std_msgs::msg::String::SharedPtr message)
   {
     const auto first_separator = message->data.find('|');
@@ -311,7 +425,15 @@ private:
 
     std::lock_guard<std::mutex> lock(data_mutex_);
     if (timing_capture_active_) {
+      const bool is_first_nonzero_current_publish =
+        event.event_name == "server_first_nonzero_current_published";
+      const std::string event_goal_uuid = event.goal_uuid;
       timing_events_.push_back(std::move(event));
+      if (is_first_nonzero_current_publish &&
+        event_goal_uuid == measurement_goal_uuid_)
+      {
+        initializePublishBasedPositionChangeLocked(event_goal_uuid);
+      }
     }
   }
 
@@ -506,6 +628,14 @@ private:
       have_command_current_ = false;
       command_current_a_ = 0.0;
       action_to_current_can_socketcan_receive_ms_ = 0.0;
+      have_current_publish_position_ = false;
+      publish_position_baseline_attempted_ = false;
+      have_publish_position_change_confirmation_ = false;
+      publish_position_change_consecutive_samples_ = 0;
+      current_publish_time_ = SteadyTime{};
+      publish_position_last_processed_time_ = SteadyTime{};
+      publish_position_change_candidate_time_ = SteadyTime{};
+      current_publish_position_mm_ = 0.0;
       have_position_change_ = false;
       have_position_confirmation_ = false;
       have_position_at_current_can_ = false;
@@ -556,6 +686,7 @@ private:
           measurement_goal_uuid_ = goal_uuid;
           goal_accepted_ = true;
           applyCommandCurrentForGoalLocked(goal_uuid);
+          initializePublishBasedPositionChangeLocked(goal_uuid);
           recordTimingEventLocked(
             goal_uuid, "client_goal_response_received", response_time);
         }
@@ -768,6 +899,7 @@ private:
     }
 
     appendSeriesRowLocked(now, "position");
+    updatePublishBasedPositionChangeLocked(latest_position_);
     const double action_displacement = std::abs(
       static_cast<double>(position_mm) - position_at_action_start_mm_);
     max_abs_position_delta_from_action_start_mm_ = std::max(
@@ -1392,7 +1524,9 @@ private:
               << "action_to_current_can_socketcan_receive_ms,"
               << "position_at_current_can_mm,position_change_threshold_mm,"
               << "action_to_position_change_ms,current_can_to_position_change_ms,"
-              << "current_can_to_position_confirmation_ms,max_abs_velocity_rad_s,"
+              << "current_can_to_position_confirmation_ms,"
+              << "current_publish_to_position_change_ms,"
+              << "current_publish_to_position_confirmation_ms,max_abs_velocity_rad_s,"
               << "max_abs_position_delta_from_action_start_mm,last_action_phase,"
               << "last_action_progress,service_to_action_send_ms,"
               << "action_send_to_server_goal_received_ms,"
@@ -1436,6 +1570,14 @@ private:
       summary << ',';
       writeOptional(summary, have_can_to_confirmation,
         elapsedMilliseconds(snapshot.current_can_time, snapshot.position_change_confirmation_time));
+      summary << ',';
+      writeTimingInterval(
+        summary, snapshot, "server_first_nonzero_current_published",
+        "client_position_change_threshold_crossed");
+      summary << ',';
+      writeTimingInterval(
+        summary, snapshot, "server_first_nonzero_current_published",
+        "client_position_change_confirmed");
       summary << ',' << snapshot.max_abs_velocity_rad_s << ','
               << snapshot.max_abs_position_delta_from_action_start_mm << ','
               << snapshot.last_action_phase << ','
@@ -1621,6 +1763,9 @@ private:
   bool have_measurement_position_crossing_{false};
   bool have_angular_velocity_at_position_{false};
   bool angular_velocity_interpolation_failed_{false};
+  bool have_current_publish_position_{false};
+  bool publish_position_baseline_attempted_{false};
+  bool have_publish_position_change_confirmation_{false};
 
   SteadyTime action_server_deadline_{};
   SteadyTime service_request_time_{};
@@ -1631,6 +1776,9 @@ private:
   SteadyTime current_can_time_{};
   SteadyTime position_change_first_time_{};
   SteadyTime position_change_confirmation_time_{};
+  SteadyTime current_publish_time_{};
+  SteadyTime publish_position_last_processed_time_{};
+  SteadyTime publish_position_change_candidate_time_{};
 
   TimedValue latest_position_;
   TimedValue latest_velocity_;
@@ -1641,6 +1789,8 @@ private:
   double velocity_at_action_start_rad_s_{0.0};
   double position_at_current_can_mm_{0.0};
   double current_can_a_{0.0};
+  double current_publish_position_mm_{0.0};
+  int publish_position_change_consecutive_samples_{0};
   bool have_command_current_{false};
   double command_current_a_{0.0};
   double action_to_current_can_socketcan_receive_ms_{0.0};
