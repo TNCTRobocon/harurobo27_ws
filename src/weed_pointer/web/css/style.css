@@ -178,6 +178,11 @@ h1 {
   border-right: 1px solid #647381;
 }
 
+/* Heavy center boundary: between areas 3/4 and 9/10 in the two halves. */
+.cells-row > .area-block:nth-child(3) {
+  border-right: 4px solid #f3f5f6;
+}
+
 .area-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
