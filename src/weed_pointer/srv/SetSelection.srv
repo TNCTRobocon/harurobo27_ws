@@ -1,0 +1,10 @@
+# Complete selection snapshot. The arrays are paired by index.
+# selected_area_ids: physical court area number, 1..12.
+# selected_cell_ids: vertical cell index within that area, 0..2.
+# The web node applies the opposite-court coordinate transform before sending.
+bool opposite_court
+uint8[] selected_area_ids
+uint8[] selected_cell_ids
+---
+bool success
+string message

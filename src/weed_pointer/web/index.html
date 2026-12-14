@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17202b">
+  <title>Weed Pointer</title>
+  <link rel="stylesheet" href="/assets/css/style.css">
+  <script src="/assets/js/app.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="toolbar">
+      <div class="title-block">
+        <h1>Weed Pointer</h1>
+        <p id="connection-status" class="connection-status" role="status">ROS 2接続状態を確認中...</p>
+      </div>
+      <button id="opposite-button" class="opposite-button" type="button"
+              aria-pressed="false">反対コート</button>
+    </header>
+
+    <section class="court" aria-label="コート選択">
+      <div id="upper-half" class="court-half"></div>
+      <div id="lower-half" class="court-half"></div>
+    </section>
+
+    <footer class="footer">
+      <div id="selection-count" class="selection-count">選択中: 0マス</div>
+      <div id="send-status" class="send-status" role="status" aria-live="polite">
+        マスをタップするとROS 2へ送信します
+      </div>
+      <details class="qr-details">
+        <summary>接続用QRコード</summary>
+        <img src="/qr.svg" alt="Weed Pointerへの接続用QRコード">
+      </details>
+    </footer>
+  </main>
+</body>
+</html>
