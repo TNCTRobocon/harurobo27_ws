@@ -2,7 +2,8 @@
 
 const state = {
   oppositeCourt: false,
-  // Keys are canonical physical coordinates: "area_id:cell_row".
+  // Keys are canonical physical coordinates: "area_id:cell_id".
+  // cell_id is row-major in a 3-row x 5-column grid (0..14).
   selected: new Set(),
 };
 
@@ -17,25 +18,28 @@ let sendQueue = Promise.resolve();
 
 const NORMAL_UPPER = [12, 11, 10, 9, 8, 7];
 const NORMAL_LOWER = [6, 5, 4, 3, 2, 1];
+const GRID_ROWS = 3;
+const GRID_COLUMNS = 5;
 
 function mirroredAreaId(areaId) {
   return areaId <= 6 ? areaId + 6 : areaId - 6;
 }
 
-function visibleToPhysical(areaId, visibleCellRow) {
-  if (!state.oppositeCourt) {
-    return { areaId: areaId, cellId: visibleCellRow };
-  }
+function visibleToPhysical(areaId, visibleRow, visibleColumn) {
+  const physicalAreaId = state.oppositeCourt
+    ? mirroredAreaId(areaId)
+    : areaId;
+  const physicalRow = state.oppositeCourt
+    ? GRID_ROWS - 1 - visibleRow
+    : visibleRow;
+
   return {
-    areaId: mirroredAreaId(areaId),
-    cellId: 2 - visibleCellRow,
+    areaId: physicalAreaId,
+    cellId: physicalRow * GRID_COLUMNS + visibleColumn,
   };
 }
 
-function makeHalf(container, areaIds, offset) {
-  container.className = 'court-half' + (offset ? ' offset' : '');
-  container.replaceChildren();
-
+function makeNumberRow(areaIds) {
   const numberRow = document.createElement('div');
   numberRow.className = 'number-row';
   numberRow.setAttribute('aria-label', '領域番号');
@@ -47,25 +51,29 @@ function makeHalf(container, areaIds, offset) {
     numberRow.appendChild(label);
   });
 
-  const grid = document.createElement('div');
-  grid.className = 'cell-grid';
-  grid.setAttribute('role', 'group');
-  grid.setAttribute('aria-label', '3行6列の選択マス');
+  return numberRow;
+}
 
-  for (let row = 0; row < 3; row += 1) {
-    for (let column = 0; column < 6; column += 1) {
-      const areaId = areaIds[column];
-      const coordinate = visibleToPhysical(areaId, row);
+function makeAreaGrid(areaId) {
+  const areaGrid = document.createElement('div');
+  areaGrid.className = 'area-grid';
+  areaGrid.setAttribute('role', 'group');
+  areaGrid.setAttribute('aria-label', '領域' + areaId + 'の3行5列マス');
+
+  for (let row = 0; row < GRID_ROWS; row += 1) {
+    for (let column = 0; column < GRID_COLUMNS; column += 1) {
+      const coordinate = visibleToPhysical(areaId, row, column);
       const key = coordinate.areaId + ':' + coordinate.cellId;
+      const isSelected = state.selected.has(key);
       const button = document.createElement('button');
 
       button.type = 'button';
-      button.className = 'cell' + (state.selected.has(key) ? ' selected' : '');
+      button.className = 'cell' + (isSelected ? ' selected' : '');
       button.setAttribute(
         'aria-label',
-        '領域' + areaId + '、縦' + (row + 1) + '段目'
+        '領域' + areaId + '、' + (row + 1) + '行' + (column + 1) + '列'
       );
-      button.setAttribute('aria-pressed', state.selected.has(key) ? 'true' : 'false');
+      button.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
 
       button.addEventListener('click', function () {
         if (state.selected.has(key)) {
@@ -77,34 +85,54 @@ function makeHalf(container, areaIds, offset) {
         enqueueSelectionSend();
       });
 
-      grid.appendChild(button);
+      areaGrid.appendChild(button);
     }
   }
 
-  container.append(numberRow, grid);
+  return areaGrid;
+}
+
+function makeCellsRow(areaIds) {
+  const cellsRow = document.createElement('div');
+  cellsRow.className = 'cells-row';
+
+  areaIds.forEach(function (areaId) {
+    const areaBlock = document.createElement('section');
+    areaBlock.className = 'area-block';
+    areaBlock.appendChild(makeAreaGrid(areaId));
+    cellsRow.appendChild(areaBlock);
+  });
+
+  return cellsRow;
+}
+
+function makeHalf(container, areaIds) {
+  container.className = 'court-half';
+  container.replaceChildren();
+
+  const numberRow = makeNumberRow(areaIds);
+  const cellsRow = makeCellsRow(areaIds);
+
+  if (state.oppositeCourt) {
+    container.classList.add('labels-bottom');
+    numberRow.classList.add('upside-down');
+    container.append(cellsRow, numberRow);
+  } else {
+    container.append(numberRow, cellsRow);
+  }
 }
 
 function render() {
-  let upperAreas;
-  let lowerAreas;
-  let upperOffset;
-  let lowerOffset;
+  let upperAreas = NORMAL_UPPER;
+  let lowerAreas = NORMAL_LOWER;
 
   if (state.oppositeCourt) {
-    // A vertical mirror swaps the two halves and their horizontal offsets.
     upperAreas = NORMAL_LOWER;
     lowerAreas = NORMAL_UPPER;
-    upperOffset = true;
-    lowerOffset = false;
-  } else {
-    upperAreas = NORMAL_UPPER;
-    lowerAreas = NORMAL_LOWER;
-    upperOffset = false;
-    lowerOffset = true;
   }
 
-  makeHalf(upperHalf, upperAreas, upperOffset);
-  makeHalf(lowerHalf, lowerAreas, lowerOffset);
+  makeHalf(upperHalf, upperAreas);
+  makeHalf(lowerHalf, lowerAreas);
 
   oppositeButton.setAttribute('aria-pressed', state.oppositeCourt ? 'true' : 'false');
   selectionCount.textContent = '選択中: ' + state.selected.size + 'マス';

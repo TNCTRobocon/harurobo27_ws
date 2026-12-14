@@ -15,6 +15,14 @@
         <h1>Weed Pointer</h1>
         <p id="connection-status" class="connection-status" role="status">ROS 2接続状態を確認中...</p>
       </div>
+
+      <div class="selection-summary">
+        <div id="selection-count" class="selection-count">選択中: 0マス</div>
+        <div id="send-status" class="send-status" role="status" aria-live="polite">
+          マスをタップするとROS 2へ送信します
+        </div>
+      </div>
+
       <button id="opposite-button" class="opposite-button" type="button"
               aria-pressed="false">反対コート</button>
     </header>
@@ -23,17 +31,6 @@
       <div id="upper-half" class="court-half"></div>
       <div id="lower-half" class="court-half"></div>
     </section>
-
-    <footer class="footer">
-      <div id="selection-count" class="selection-count">選択中: 0マス</div>
-      <div id="send-status" class="send-status" role="status" aria-live="polite">
-        マスをタップするとROS 2へ送信します
-      </div>
-      <details class="qr-details">
-        <summary>接続用QRコード</summary>
-        <img src="/qr.svg" alt="Weed Pointerへの接続用QRコード">
-      </details>
-    </footer>
   </main>
 </body>
 </html>

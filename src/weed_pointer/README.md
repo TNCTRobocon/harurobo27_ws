@@ -7,19 +7,24 @@ selection snapshots to a ROS 2 service.
 
 - The upper panel labels are `12, 11, 10, 9, 8, 7`.
 - The lower panel labels are `6, 5, 4, 3, 2, 1`.
-- The lower panel is shifted right by one label-column width.
-- Each panel has a 3-row by 6-column selection grid (18 cells).
-- A label is a column heading; the three buttons underneath it are its
-  vertical cell positions. There are 36 selectable buttons in total.
-- Number labels are not buttons. Tapping a cell toggles it and immediately
-  sends the complete selected state.
-- The thick outer/center vertical strokes continue from the label row to the
-  bottom of the cell grid. The horizontal header separators and panel edges
-  are also thick.
-- "反対コート" vertically mirrors the two panels, swaps their offsets, maps
-  area IDs between the two halves (1<->7, 2<->8, ... 6<->12), and reverses
-  each area's three vertical cell indices (0<->2). The transformed coordinates
-  are sent to ROS 2 along with `opposite_court=true`.
+- The lower panel is aligned with the upper panel; area 1 is directly above
+  or below area 7 in the same column.
+- Every area has its own 3-row by 5-column selection grid (15 cells).
+  There are 12 areas and 180 selectable buttons total.
+- Each area's cell ID is row-major: 0..4 on the first row, 5..9 on the
+  second row, and 10..14 on the third row.
+- Tapping a cell toggles it and immediately sends the complete selected state.
+- All number-label separators are thick. The heavy outer and center vertical
+  strokes continue through the complete cell grids. Cell boundaries inside
+  each area remain thin, and individual cell-grid bottom edges are not drawn
+  as additional heavy lines.
+- A gap separates the upper and lower halves.
+- "反対コート" swaps the two halves, moves the labels below each area's grid,
+  rotates the labels 180 degrees, maps area IDs between the two halves
+  (1<->7, 2<->8, ... 6<->12), and reverses each area's three cell rows.
+  Columns inside an area are not reversed.
+- The QR code is generated on the PC terminal and saved to
+  `~/.ros/weed_pointer/qr.svg`. It is not displayed in the smartphone page.
 
 ## Install dependencies
 
@@ -57,7 +62,7 @@ saved to:
 ~/.ros/weed_pointer/qr.svg
 ```
 
-Scan the QR code with the smartphone camera, or open the printed URL manually.
+Scan the terminal QR code with the smartphone camera, or open the printed URL.
 The web server listens on `0.0.0.0:8080` by default.
 
 Example overrides:
@@ -88,27 +93,26 @@ bool success
 string message
 ```
 
-The web node is a **ROS 2 service client**. A receiving ROS 2 node must offer
+The web node is a ROS 2 service client. A receiving ROS 2 node must offer
 this service type at the configured `selection_service_name` (default
 `/weed_pointer/set_selection`). Each request is a complete snapshot, not a
-toggle command; this prevents duplicate network deliveries from toggling a
-cell twice.
+toggle command.
 
-The two arrays are paired by index. For example, area 8 / cell row 2 is
-represented by `selected_area_ids=[8]` and `selected_cell_ids=[2]`.
-Area IDs are 1..12; cell IDs are 0..2.
+The two arrays are paired by index. For example, the third row and fourth
+column of area 8 is represented by `selected_area_ids=[8]` and
+`selected_cell_ids=[13]` (zero-based row-major index). Area IDs are 1..12;
+cell IDs are 0..14.
 
-The service receiver should apply the selection as a replacement of its
-previous state. A failed/missing service is shown in the web GUI; the local
-selection remains visible until the page is reloaded.
+The service receiver should replace its previous selection state with each
+request. A failed/missing service is shown in the web GUI.
 
 ### Local service test receiver
 
-For an end-to-end connection test, run this in a second sourced terminal:
+For an end-to-end ROS 2 service test, run this in a second sourced terminal:
 
 ```bash
 ros2 run weed_pointer selection_receiver_example
 ```
 
-This test-only receiver logs selection requests and accepts them. It does not
-command a robot or modify any other ROS 2 package.
+This test-only receiver logs requests and accepts them. It does not command a
+robot or modify any other ROS 2 package.

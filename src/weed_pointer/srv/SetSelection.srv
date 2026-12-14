@@ -1,7 +1,8 @@
 # Complete selection snapshot. The arrays are paired by index.
 # selected_area_ids: physical court area number, 1..12.
-# selected_cell_ids: vertical cell index within that area, 0..2.
-# The web node applies the opposite-court coordinate transform before sending.
+# selected_cell_ids: row-major cell index within a 3-row x 5-column area, 0..14.
+# In normal view cell 0 is top-left; 14 is bottom-right.
+# In opposite-court view area IDs and vertical cell rows are mirrored before sending.
 bool opposite_court
 uint8[] selected_area_ids
 uint8[] selected_cell_ids
