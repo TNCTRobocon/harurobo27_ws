@@ -146,10 +146,10 @@ def create_app(node: WeedPointerNode, web_directory: Path):
                 status_code=422,
                 detail='selected_area_ids and selected_cell_ids must have equal lengths.',
             )
-        if len(area_ids) > 180:
+        if len(area_ids) > 3:
             raise HTTPException(
                 status_code=422,
-                detail='At most 180 cells can be selected.',
+                detail='At most 3 cells can be selected.',
             )
 
         pairs = list(zip(area_ids, cell_ids))

@@ -13,7 +13,11 @@ selection snapshots to a ROS 2 service.
   There are 12 areas and 180 selectable buttons total.
 - Each area's cell ID is row-major: 0..4 on the first row, 5..9 on the
   second row, and 10..14 on the third row.
-- Tapping a cell toggles it and immediately sends the complete selected state.
+- At most three cells may be selected across all 12 areas. A fourth cell
+  cannot be selected until one of the selected cells is cleared.
+- Tapping or clearing a cell immediately sends the complete selected state.
+- Adjacent area grids have the same thin divider as ordinary internal cell
+  boundaries, including the boundary between the two center areas.
 - All number-label separators are thick. The heavy outer and center vertical
   strokes continue through the complete cell grids. Cell boundaries inside
   each area remain thin, and individual cell-grid bottom edges are not drawn

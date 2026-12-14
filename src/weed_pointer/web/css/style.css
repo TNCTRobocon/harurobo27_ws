@@ -173,6 +173,11 @@ h1 {
   position: relative;
 }
 
+/* Area boundaries use the same thin divider as ordinary cell boundaries. */
+.area-block:not(:last-child) {
+  border-right: 1px solid #647381;
+}
+
 .area-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -227,8 +232,7 @@ h1 {
  * Individual area bottoms remain thin; only the row separator is a heavy line.
  */
 .court-half::before,
-.court-half::after,
-.cells-row::after {
+.court-half::after {
   content: "";
   position: absolute;
   top: 0;
@@ -245,13 +249,6 @@ h1 {
 
 .court-half::after {
   right: 0;
-}
-
-.cells-row::after {
-  left: 50%;
-  top: 0;
-  bottom: 0;
-  transform: translateX(-2px);
 }
 
 /* In the opposite-court view, labels move below the grids. */

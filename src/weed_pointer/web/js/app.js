@@ -78,7 +78,14 @@ function makeAreaGrid(areaId) {
       button.addEventListener('click', function () {
         if (state.selected.has(key)) {
           state.selected.delete(key);
+          sendStatus.className = 'send-status';
+          sendStatus.textContent = '選択を解除しました';
         } else {
+          if (state.selected.size >= 3) {
+            sendStatus.className = 'send-status error';
+            sendStatus.textContent = '選択できるマスは最大3つです。選択中のマスを解除してください。';
+            return;
+          }
           state.selected.add(key);
         }
         render();
