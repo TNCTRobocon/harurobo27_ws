@@ -68,7 +68,9 @@ public:
     acceleration_timeout_sec_ = declare_parameter<double>("acceleration_timeout_sec", 1.5);
     position_tolerance_mm_ = declare_parameter<double>("position_tolerance_mm", 1.415);
     position_stable_time_sec_ = declare_parameter<double>("position_stable_time_sec", 0.1);
-    position_return_timeout_sec_ = declare_parameter<double>("position_return_timeout_sec", 5.0);
+    // Accept the legacy parameter so older YAML files remain loadable. The
+    // position-hold phase after origin reset has been removed, so it is unused.
+    declare_parameter<double>("position_return_timeout_sec", 5.0);
     origin_return_interval_mm_ = declare_parameter<double>("origin_return_interval_mm", 1125.0);
     origin_return_velocity_ramp_enabled_ =
       declare_parameter<bool>("origin_return_velocity_ramp_enabled", false);
@@ -427,7 +429,6 @@ private:
       !finite(acceleration_timeout_sec_) || acceleration_timeout_sec_ <= 0.0 ||
       !finite(position_tolerance_mm_) || position_tolerance_mm_ <= 0.0 ||
       !finite(position_stable_time_sec_) || position_stable_time_sec_ < 0.0 ||
-      !finite(position_return_timeout_sec_) || position_return_timeout_sec_ <= 0.0 ||
       !finite(origin_approach_timeout_sec_) || origin_approach_timeout_sec_ <= 0.0 ||
       !finite(origin_return_timeout_sec_) || origin_return_timeout_sec_ <= 0.0 ||
       !finite(origin_reset_timeout_sec_) || origin_reset_timeout_sec_ <= 0.0 ||
@@ -470,14 +471,14 @@ private:
         startup_abort_requested_.load() || shutdown_requested_.load() ||
         emergency_stop_active_.load() || emergency_stop_event_.load() ||
         feedback_fault_.load() || stop_requested_.load() || cancel_requested_.load() ||
-        !feedbackIsFresh(feedback) || feedback.mode != 2U)
+        !feedbackIsFresh(feedback) || feedback.mode != shoot_belt::kReadyControlMode)
       {
         operation_state_ = OperationState::ERROR;
         request_brake = true;
         RCLCPP_ERROR(
           get_logger(),
           "Rejecting Action: initialization, safety input, position/mode feedback, "
-          "or position-hold mode is not ready");
+          "or brake mode is not ready");
       } else if (active_.load()) {
         operation_state_ = OperationState::ERROR;
         request_brake = true;
@@ -553,7 +554,7 @@ private:
           !shutdown_requested_.load() &&
           current_is_valid &&
           feedbackIsFresh(feedback) &&
-          feedback.mode == 2U;
+          feedback.mode == shoot_belt::kReadyControlMode;
 
         // Losing READY is latched. No feedback recovery can restore READY;
         // only an explicit successful RESET can do that.
@@ -707,7 +708,7 @@ private:
         !stop_requested_.load() &&
         !cancel_requested_.load() &&
         feedbackIsFresh(final_feedback) &&
-        final_feedback.mode == 2U &&
+        final_feedback.mode == shoot_belt::kReadyControlMode &&
         std::abs(static_cast<double>(final_feedback.position)) <= position_tolerance_mm_;
 
       ready = initialized && final_safety_check;
@@ -720,7 +721,7 @@ private:
     response->success = ready;
     if (ready) {
       response->message =
-        "Origin initialization completed; position mode is holding 0 mm";
+        "Origin initialization completed; brake mode is active at 0 mm";
     } else {
       if (initialized && failure_reason.empty()) {
         failure_reason =
@@ -979,12 +980,6 @@ private:
     return publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_CURRENT, ampere);
   }
 
-  // Position commands use millimeters; velocity commands use rad/s.
-  void publishPosition(float position_mm)
-  {
-    publishCommand(shoot_belt::msg::ShootBeltCommand::COMMAND_POSITION, position_mm);
-  }
-
   bool publishVelocity(float velocity_rad_s)
   {
     return publishCommand(
@@ -1053,8 +1048,6 @@ private:
 
   bool commandModeAndWait(
     uint8_t target_mode,
-    bool resend_position,
-    float target_position,
     const std::shared_ptr<GoalHandle> & goal_handle,
     uint8_t phase,
     Interrupt & reason)
@@ -1066,9 +1059,6 @@ private:
       reason = detectInterrupt(goal_handle);
       if (reason != Interrupt::NONE) {
         return false;
-      }
-      if (resend_position) {
-        publishPosition(target_position);
       }
       const bool mode_command_published = publishMode(target_mode);
       if (target_mode == 0U && !timing_event_published && mode_command_published) {
@@ -1168,8 +1158,6 @@ private:
 
   bool startupCommandModeAndWait(
     uint8_t target_mode,
-    bool resend_position,
-    float target_position,
     Interrupt & reason)
   {
     const auto deadline = Clock::now() +
@@ -1177,9 +1165,6 @@ private:
     while (rclcpp::ok() && Clock::now() < deadline) {
       if (!startupCanContinue(reason)) {
         return false;
-      }
-      if (resend_position) {
-        publishPosition(target_position);
       }
       publishMode(target_mode);
       const auto feedback = getFeedbackSnapshot();
@@ -1190,67 +1175,6 @@ private:
       std::this_thread::sleep_for(control_period_);
     }
     reason = rclcpp::ok() ? Interrupt::MODE_TIMEOUT : Interrupt::SHUTDOWN;
-    return false;
-  }
-
-  bool waitForStartupPositionStable(
-    float target_position,
-    uint8_t expected_mode,
-    const std::shared_ptr<GoalHandle> & goal_handle,
-    Interrupt & reason)
-  {
-    const auto deadline = Clock::now() +
-      std::chrono::duration<double>(position_return_timeout_sec_);
-    TimePoint last_position_time{};
-    TimePoint stable_start{};
-    bool inside_tolerance = false;
-
-    while (rclcpp::ok() && Clock::now() < deadline) {
-      if (goal_handle) {
-        reason = detectInterrupt(goal_handle);
-        if (reason != Interrupt::NONE) {
-          return false;
-        }
-      } else if (!startupCanContinue(reason)) {
-        return false;
-      }
-      const auto feedback = getFeedbackSnapshot();
-      if (!feedbackIsFresh(feedback)) {
-        std::this_thread::sleep_for(control_period_);
-        continue;
-      }
-      if (feedback.mode != expected_mode) {
-        reason = Interrupt::MODE_MISMATCH;
-        return false;
-      }
-
-      publishPosition(target_position);
-      if (goal_handle) {
-        sendActionFeedback(
-          goal_handle, 7U, 0.97F, "Holding reset origin in position mode");
-      }
-      if (feedback.position_time != last_position_time) {
-        last_position_time = feedback.position_time;
-        const double error_mm = std::abs(
-          static_cast<double>(feedback.position) - static_cast<double>(target_position));
-        if (error_mm <= position_tolerance_mm_) {
-          if (!inside_tolerance) {
-            stable_start = Clock::now();
-            inside_tolerance = true;
-          } else if (Clock::now() - stable_start >=
-            std::chrono::duration<double>(position_stable_time_sec_))
-          {
-            reason = Interrupt::NONE;
-            return true;
-          }
-        } else {
-          inside_tolerance = false;
-        }
-      }
-      std::this_thread::sleep_for(control_period_);
-    }
-
-    reason = rclcpp::ok() ? Interrupt::POSITION_RETURN_TIMEOUT : Interrupt::SHUTDOWN;
     return false;
   }
 
@@ -1699,16 +1623,16 @@ private:
     }
 
     // Stop velocity motion, verify brake mode and the existing 0x210 velocity
-    // feedback, then reset the coordinate origin and hold 0 mm in position mode.
+    // feedback, then reset the coordinate origin while remaining in brake mode.
     if (!publishVelocity(0.0F) || !publishCurrent(0.0F)) {
       reason = Interrupt::INTERNAL_ERROR;
       return false;
     }
 
     const bool brake_mode_confirmed = goal_handle ?
-      commandModeAndWait(3U, false, 0.0F, goal_handle,
+      commandModeAndWait(3U, goal_handle,
         static_cast<uint8_t>(phase + 2U), reason) :
-      startupCommandModeAndWait(3U, false, 0.0F, reason);
+      startupCommandModeAndWait(3U, reason);
     if (!brake_mode_confirmed) {
       return false;
     }
@@ -1716,23 +1640,6 @@ private:
         goal_handle, static_cast<uint8_t>(phase + 2U), reason))
     {
       return false;
-    }
-
-    // Preload a zero target while braking so position mode cannot reuse a stale target.
-    publishPosition(0.0F);
-    const auto preload_deadline = Clock::now() + control_period_;
-    while (rclcpp::ok() && Clock::now() < preload_deadline) {
-      if (!checkOriginReturnSafety(goal_handle, reason)) {
-        return false;
-      }
-      feedback = getFeedbackSnapshot();
-      if (!feedbackIsFresh(feedback) || feedback.mode != 3U) {
-        reason = feedbackIsFresh(feedback) ?
-          Interrupt::MODE_MISMATCH : Interrupt::FEEDBACK_TIMEOUT;
-        return false;
-      }
-      publishMode(3U);
-      std::this_thread::sleep_for(control_period_);
     }
 
     const auto reset_request_time = Clock::now();
@@ -1744,14 +1651,18 @@ private:
       return false;
     }
 
-    const bool position_mode_confirmed = goal_handle ?
-      commandModeAndWait(2U, true, 0.0F, goal_handle,
-        static_cast<uint8_t>(phase + 3U), reason) :
-      startupCommandModeAndWait(2U, true, 0.0F, reason);
-    if (!position_mode_confirmed) {
+    // waitForOriginResetFeedback() confirms fresh position feedback near 0 mm
+    // while mode 3 is active. Reassert zero current and brake mode before
+    // reporting completion; do not preload or periodically send a position target.
+    if (!publishCurrent(0.0F)) {
+      reason = Interrupt::INTERNAL_ERROR;
       return false;
     }
-    if (!waitForStartupPositionStable(0.0F, 2U, goal_handle, reason)) {
+    const bool final_brake_mode_confirmed = goal_handle ?
+      commandModeAndWait(3U, goal_handle,
+        static_cast<uint8_t>(phase + 3U), reason) :
+      startupCommandModeAndWait(3U, reason);
+    if (!final_brake_mode_confirmed) {
       return false;
     }
     if (!checkOriginReturnSafety(goal_handle, reason)) {
@@ -1788,7 +1699,7 @@ private:
         reason = Interrupt::INTERNAL_ERROR;
         throw reason;
       }
-      if (!startupCommandModeAndWait(3U, false, 0.0F, reason)) {
+      if (!startupCommandModeAndWait(3U, reason)) {
         throw reason;
       }
 
@@ -1856,7 +1767,7 @@ private:
 
       RCLCPP_INFO(get_logger(), "Origin initialization: commanding brake mode before origin reset");
       publishCurrent(0.0F);
-      if (!startupCommandModeAndWait(3U, false, 0.0F, reason)) {
+      if (!startupCommandModeAndWait(3U, reason)) {
         throw reason;
       }
 
@@ -1871,7 +1782,7 @@ private:
       initialization_complete_.store(true);
       RCLCPP_INFO(
         get_logger(),
-        "Origin initialization complete after velocity-based return; holding 0 mm in position mode");
+        "Origin initialization complete after velocity-based return; brake mode remains active at 0 mm");
       failure_reason.clear();
       return true;
     } catch (Interrupt caught) {
@@ -1916,7 +1827,7 @@ private:
       // Ensure no stale non-zero current setpoint is active before entering current mode.
       publishCurrent(0.0F);
       sendActionFeedback(goal_handle, 2U, 0.05F, "Requesting current-control mode");
-      if (!commandModeAndWait(0U, false, 0.0F, goal_handle, 2U, reason)) {
+      if (!commandModeAndWait(0U, goal_handle, 2U, reason)) {
         throw reason;
       }
       publishTimingEvent(goal_handle, "server_current_mode_feedback_confirmed");
@@ -1990,7 +1901,7 @@ private:
       // Normal path: zero current, then transition to brake mode.
       publishCurrent(0.0F);
       sendActionFeedback(goal_handle, 4U, 0.68F, "Switching to brake mode");
-      if (!commandModeAndWait(3U, false, 0.0F, goal_handle, 4U, reason)) {
+      if (!commandModeAndWait(3U, goal_handle, 4U, reason)) {
         throw reason;
       }
       if (!waitForBrakeVelocity(goal_handle, 4U, reason)) {
@@ -2011,13 +1922,13 @@ private:
       result->failed_actuator.clear();
       result->reason =
         "Completed; velocity-based origin return stopped, origin reset to 0 mm, "
-        "and position mode is holding 0 mm";
+        "and brake mode remains active";
       goal_handle->succeed(result);
       publishTimingEvent(goal_handle, "server_result_transition_completed");
       action_succeeded = true;
       RCLCPP_INFO(
         get_logger(),
-        "Action completed; origin reset to 0 mm and held in position mode");
+        "Action completed; origin reset to 0 mm and brake mode remains active");
     } catch (Interrupt caught) {
       reason = caught;
     } catch (const std::exception & e) {
@@ -2132,7 +2043,6 @@ private:
   double acceleration_timeout_sec_{1.5};
   double position_tolerance_mm_{1.415};
   double position_stable_time_sec_{0.1};
-  double position_return_timeout_sec_{5.0};
   double origin_return_interval_mm_{1125.0};
   bool origin_return_velocity_ramp_enabled_{false};
   double origin_return_velocity_rad_s_{15.0};
