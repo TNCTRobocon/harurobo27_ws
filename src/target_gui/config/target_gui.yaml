@@ -12,6 +12,9 @@ target_gui:
     # 現在の射出電流設定値 [A] を受信するトピック名。実測電流ではない。
     state_topic: /shoot_belt/manual_current_state
 
+    # UP/DOWN補正量 [A] を受信するトピック。表示は符号付き数値のみ。
+    current_offset_topic: /shoot_belt/manual_current_offset
+
     # 目標距離を変更するサービスと現在値を受信するトピック。
     target_distance_service_name: /shoot_belt/target_distance
     target_distance_state_topic: /shoot_belt/target_distance_state

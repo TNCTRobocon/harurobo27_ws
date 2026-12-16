@@ -58,6 +58,7 @@ GUI の full_screen は config/target_gui.yaml で変更できます。Esc で�
 - サービス /shoot_belt/reset_origin (std_srvs/srv/Trigger)：原点初期化要求。応答は初期化の成功・失敗と理由
 - トピック /shoot_belt/stop (std_msgs/msg/Empty)：ブレーキ・停止要求
 - 状態トピック /shoot_belt/manual_current_state (std_msgs/msg/Float32, transient-local)：射出電流設定値
+- 補正量トピック /shoot_belt/manual_current_offset (std_msgs/msg/Float32, transient-local)：UP/DOWN補正量。電流表示の直下に符号付き数値（例: +1.0）で表示
 - 電流・目標距離の設定値変更時にモーターの制御モード・CAN指令には触れません。シーケンス実行中に変更しても、実行中の射出はAction受付時に固定した電流値・目標距離を使い、変更後の設定は次回以降の射出に反映します。
 - 目標距離の初期値は3.0 m、範囲は1.0～8.0 m、変更幅は0.05 mです。値はshoot_belt側が保持し、GUIは状態トピックから表示値を受信します。距離から射出電流を算出する機能は未接続です。
 

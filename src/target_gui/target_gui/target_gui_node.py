@@ -32,6 +32,8 @@ class TargetGui(Node):
         self.declare_parameter(
             'state_topic', '/shoot_belt/manual_current_state')
         self.declare_parameter(
+            'current_offset_topic', '/shoot_belt/manual_current_offset')
+        self.declare_parameter(
             'target_distance_service_name', '/shoot_belt/target_distance')
         self.declare_parameter(
             'target_distance_state_topic', '/shoot_belt/target_distance_state')
@@ -49,6 +51,8 @@ class TargetGui(Node):
         self.reset_origin_service_name = str(
             self.get_parameter('reset_origin_service_name').value)
         self.state_topic = str(self.get_parameter('state_topic').value)
+        self.current_offset_topic = str(
+            self.get_parameter('current_offset_topic').value)
         self.target_distance_service_name = str(
             self.get_parameter('target_distance_service_name').value)
         self.target_distance_state_topic = str(
@@ -107,6 +111,9 @@ class TargetGui(Node):
         )
         self.state_sub = self.create_subscription(
             Float32, self.state_topic, self._on_current_state, state_qos)
+        self.current_offset_sub = self.create_subscription(
+            Float32, self.current_offset_topic,
+            self._on_current_offset, state_qos)
         self.operation_state_sub = self.create_subscription(
             UInt8, self.operation_state_topic, self._on_operation_state, state_qos)
         self.target_distance_state_sub = self.create_subscription(
@@ -322,16 +329,35 @@ class TargetGui(Node):
         for column in range(3):
             self.footer.grid_columnconfigure(column, weight=1, uniform='footer')
 
+        self.current_display_frame = tk.Frame(
+            self.footer, bg='#303134')
+        self.current_display_frame.grid(
+            row=0, column=0, sticky='nsew', padx=(8, 4), pady=4)
+        self.current_display_frame.grid_rowconfigure(0, weight=3)
+        self.current_display_frame.grid_rowconfigure(1, weight=1)
+        self.current_display_frame.grid_columnconfigure(0, weight=1)
+
         self.current_var = tk.StringVar(value='--.-- A')
         self.current_label = tk.Label(
-            self.footer,
+            self.current_display_frame,
             textvariable=self.current_var,
             font=('Sans', 34, 'bold'),
             fg='white', bg='#303134',
             anchor='center',
         )
         self.current_label.grid(
-            row=0, column=0, sticky='nsew', padx=(8, 4), pady=8)
+            row=0, column=0, sticky='nsew', pady=(4, 0))
+
+        self.current_offset_var = tk.StringVar(value='--.-')
+        self.current_offset_label = tk.Label(
+            self.current_display_frame,
+            textvariable=self.current_offset_var,
+            font=('Sans', 20, 'bold'),
+            fg='#c7c9cc', bg='#303134',
+            anchor='center',
+        )
+        self.current_offset_label.grid(
+            row=1, column=0, sticky='nsew', pady=(0, 4))
 
         self.operation_state_var = tk.StringVar(value='NO LINK')
         self.operation_state_label = tk.Label(
@@ -366,6 +392,7 @@ class TargetGui(Node):
             f'stop_topic={self.stop_topic}, '
             f'reset_origin_service={self.reset_origin_service_name}, '
             f'state_topic={self.state_topic}, '
+            f'current_offset_topic={self.current_offset_topic}, '
             f'operation_state_topic={self.operation_state_topic}, '
             f'operation_state_timeout={self.operation_state_timeout_sec:.2f}s, '
             f'reload_execute_action={self.reload_execute_action_name}, '
@@ -375,6 +402,10 @@ class TargetGui(Node):
     def _on_current_state(self, message):
         if math.isfinite(message.data):
             self.event_queue.put(('current_state', float(message.data)))
+
+    def _on_current_offset(self, message):
+        if math.isfinite(message.data):
+            self.event_queue.put(('current_offset', float(message.data)))
 
     def _on_target_distance_state(self, message):
         if math.isfinite(message.data):
@@ -784,6 +815,8 @@ class TargetGui(Node):
                 event, payload = self.event_queue.get_nowait()
                 if event == 'current_state':
                     self.current_var.set(f'{payload:.2f} A')
+                elif event == 'current_offset':
+                    self.current_offset_var.set(f'{payload:+.1f}')
                 elif event == 'target_distance_state':
                     self.target_distance_var.set(f'{payload:.2f} m')
                 elif event == 'target_distance_result':
