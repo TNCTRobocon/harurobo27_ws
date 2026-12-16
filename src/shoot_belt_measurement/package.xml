@@ -15,6 +15,7 @@
   <depend>sequence_interfaces</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
+  <depend>sensor_msgs</depend>
   <depend>can_socketcan_common</depend>
 
   <exec_depend>launch</exec_depend>

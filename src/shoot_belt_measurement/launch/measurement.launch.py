@@ -17,4 +17,11 @@ def generate_launch_description():
             output="screen",
             parameters=[str(parameter_file)],
         ),
+        Node(
+            package="shoot_belt_measurement",
+            executable="shoot_belt_measurement_joy",
+            name="shoot_belt_measurement_joy",
+            output="screen",
+            parameters=[str(parameter_file)],
+        ),
     ])

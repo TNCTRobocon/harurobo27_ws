@@ -28,3 +28,13 @@ shoot_belt_measurement_node:
     # Number of consecutive position samples above the threshold required for confirmation.
     # The first threshold-crossing sample and the confirmation sample are recorded separately.
     position_change_confirmation_samples: 3
+
+shoot_belt_measurement_joy:
+  ros__parameters:
+    # Joystick topic and zero-based button index used to start measurement.
+    joy_topic: /joy
+    joy_button_index: 1
+    start_service_name: /shoot_belt_measurement/start
+
+    # Wait briefly for the measurement service to become available after button press.
+    service_wait_timeout_sec: 2.0

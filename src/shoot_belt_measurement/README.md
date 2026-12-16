@@ -29,7 +29,7 @@ CANフレームは CanReceiver::receive() がSocketCANソケットから返し�
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-cd ~/enemyrobot26_ws
+cd ~/harurobo27_ws
 colcon build --packages-up-to shoot_belt shoot_belt_measurement --symlink-install
 source install/setup.bash
 ```
@@ -39,18 +39,25 @@ source install/setup.bash
 shoot_belt と shoot_belt_measurement は、今回の計測機能を含むバージョンに両方ともビルドしてください。shoot_belt は /shoot_belt/timing_event にGoal UUID付きのサーバーイベントを、/shoot_belt/action_current_setpoint にGoal UUIDと受理時点の最終指示電流をpublishします。shoot_belt_measurement は両トピックを購読し、同時に同じ can0 を独立したSocketCANソケットで受信します。
 
     source /opt/ros/jazzy/setup.bash
-    cd ~/enemyrobot26_ws
+    cd ~/harurobo27_ws
     source install/setup.bash
     ros2 launch shoot_belt_measurement measurement.launch.py
 
-別ターミナルから計測開始を明示的に要求します。
+計測開始は、次のいずれかで要求できます。
+
+1. ジョイスティックの /joy メッセージで、2番目のボタン（0始まりの buttons[1]）を押す。
+2. 従来どおり、ROS 2サービスを直接呼び出す。
 
     source /opt/ros/jazzy/setup.bash
-    cd ~/enemyrobot26_ws
+    cd ~/harurobo27_ws
     source install/setup.bash
     ros2 service call /shoot_belt_measurement/start std_srvs/srv/Trigger "{}"
 
-サービス要求を受け付けると、Action Server と新しい位置CANフィードバックが利用可能になった時点で operation=1 の Goal を1回送信します。つまり、このサービス呼び出しが射出開始のトリガーです。別途 /shoot_belt/execute の Action Goal を送る必要はありません。ノード起動だけではモーター動作を開始しません。同時に複数の計測を開始することはできません。
+measurement.launch.py は計測ノードに加えて shoot_belt_measurement_joy を起動します。このノードは /joy の buttons[1] の押下立ち上がり（0→非0）を検出し、/shoot_belt_measurement/start に std_srvs/srv/Trigger のリクエストを1回送信します。ボタンを押し続けても連続送信せず、一度離して再度押すと次のリクエストを送信します。Joyノード起動時の最初のメッセージはボタン状態の初期化に使用するため、起動時にbutton[1]が押されていても開始しません。ボタンを一度離してから押してください。
+
+サービスが起動直後で未検出の場合、ボタン押下後最大 service_wait_timeout_sec（初期値2.0秒）だけ利用可能になるのを待ちます。時間内にサービスが利用可能にならなければ、ターミナルにエラーを表示します。サービスが計測中などの理由で要求を拒否した場合も、応答メッセージを表示します。
+
+サービス要求を受け付けると、Action Server と新しい位置CANフィードバックが利用可能になった時点で operation=1 の Goal を1回送信します。つまり、ボタン押下またはサービス呼び出しが射出開始のトリガーです。別途 /shoot_belt/execute の Action Goal を送る必要はありません。ノード起動だけではモーター動作を開始しません。同時に複数の計測を開始することはできません。ジョイスティックドライバー（例: ros2 run joy joy_node）は別途起動してください。
 
 Action完了後、shoot_belt_measurement を起動したターミナルに飛距離 [m] の入力欄が表示されます。値を入力すると実験一覧CSVに追記します。飛距離入力が完了するまでは、次の計測開始サービスは受け付けません。`ros2 launch` 経由ではノードの標準入力がパイプになるため、入力は起動元の制御端末（`/dev/tty`）から読み取ります。制御端末のないバックグラウンド実行では対話入力できません。
 
@@ -62,6 +69,12 @@ Action完了後、shoot_belt_measurement を起動したターミナルに飛距
 - ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来の電流CAN受信・位置変化・最大速度などに加え、initial_current_a、command_current_a、Publish基準の位置変化初検出・確定までの時間、サービス受信→Action送信、Action送信→サーバーGoal受信、受理判断、実行開始、初期フィードバック確認、モード切替、最初の非ゼロ電流指令、Action結果受信までの区間時間を保存します。計測できなかった値・区間は空欄です。
 - ~/.ros/shoot_belt_measurement/<日時>/events.csv: イベント名、Goal UUID、steady_clockのナノ秒時刻、サービス受信からの経過時間、Action送信からの経過時間を時系列で保存します。
 - ~/.ros/shoot_belt_measurement/<日時>/timeseries.csv: Action開始からの位置・速度のサンプル時刻と値。各行の updated_signal がその行を追加した信号（position または velocity）を示す。もう一方の値は最新サンプルを保持し、*_age_ms で古さを確認できます。
+
+## Joyによる計測開始
+
+measurement.launch.py は shoot_belt_measurement_joy も起動します。/joy (sensor_msgs/msg/Joy) の2番目のボタン、すなわち0始まりの buttons[1] が押された瞬間に /shoot_belt_measurement/start (std_srvs/srv/Trigger) を1回呼び出します。押し続けている間は再送せず、ボタンを離してから再度押すと次の要求を送ります。Joy受信開始時の最初のメッセージは状態初期化に使うため、起動時にボタンが押されていても計測を開始しません。
+
+Joy設定は config/measurement.yaml の shoot_belt_measurement_joy セクションにあります。joy_topic は既定で /joy、joy_button_index は既定で1、service_wait_timeout_sec はサービス発見待ち時間で既定2.0秒です。サービスが使用中などで要求を拒否した場合、または時間内にサービスが利用可能にならなかった場合はターミナルに結果を表示します。ジョイスティックドライバー（例: ros2 run joy joy_node）は別途起動してください。手動の ros2 service call /shoot_belt_measurement/start std_srvs/srv/Trigger \"{}\" も引き続き使用できます。
 
 ## 主なパラメータ
 

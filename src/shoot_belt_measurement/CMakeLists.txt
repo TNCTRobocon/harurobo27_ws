@@ -14,6 +14,7 @@ find_package(rclcpp_action REQUIRED)
 find_package(sequence_interfaces REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(can_socketcan_common REQUIRED)
 find_package(Threads REQUIRED)
 
@@ -32,8 +33,18 @@ target_link_libraries(shoot_belt_measurement_node
   Threads::Threads
 )
 
+add_executable(shoot_belt_measurement_joy
+  src/shoot_belt_measurement_joy.cpp
+)
+ament_target_dependencies(shoot_belt_measurement_joy
+  rclcpp
+  sensor_msgs
+  std_srvs
+)
+
 install(TARGETS
   shoot_belt_measurement_node
+  shoot_belt_measurement_joy
   DESTINATION lib/${PROJECT_NAME}
 )
 
