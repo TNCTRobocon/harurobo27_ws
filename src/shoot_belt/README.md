@@ -73,11 +73,19 @@ typed feedback topics
 
 ## 電流設定 GUI
 
-target_guiの /shoot_belt/manual_current サービスは、射出に使用する電流設定値を更新するだけです。「高」「中」「低」ボタンはmanual_bucket_1_current_a、manual_bucket_2_current_a、manual_bucket_3_current_a、「移動」ボタンはmanual_move_current_a（shoot_belt/config/shoot_belt.yaml）の値を設定し、UP[A]/DOWN[A]は設定値を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。目標距離は別の /shoot_belt/target_distance サービスから設定します。
+target_guiの /shoot_belt/manual_current サービスは、射出に使用する電流設定値を更新するだけです。「高」「中」「低」ボタンはmanual_bucket_1_current_a、manual_bucket_2_current_a、manual_bucket_3_current_a、「移動」ボタンはmanual_move_current_a（shoot_belt/config/shoot_belt.yaml）の固定電流を設定します。固定プリセット選択後のUP[A]/DOWN[A]は従来どおり電流を直接増減します。距離モデル使用中のUP[A]/DOWN[A]は、補間で得た基準電流に対する手動補正量を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。
 
-現在の電流設定値は /shoot_belt/manual_current_state (std_msgs/msg/Float32) で通知します。Actionを受理した時点の設定値をそのアクション中は固定し、アクション中にGUIで変更した値は次回以降のアクションに使用します。
+現在の電流設定値は /shoot_belt/manual_current_state (std_msgs/msg/Float32) で通知します。Actionを受理した時点の電流設定値と目標距離をそのアクション中は固定し、アクション中にGUIで変更した値は次回以降のアクションに使用します。
 
-目標距離は /shoot_belt/target_distance (shoot_belt/srv/TargetDistance) で設定し、現在値を /shoot_belt/target_distance_state (std_msgs/msg/Float64, transient-local) で通知します。初期値3.0 m、最小値1.0 m、最大値8.0 m、増減幅0.05 mです。SETでは範囲内の有限値のみ受け付け、INCREASE/DECREASEは設定範囲内に制限します。目標距離もActionを受理した時点で固定し、その後のGUI変更は次回以降のActionに適用します。現段階では目標距離の保持・受け渡しまでで、距離から射出電流を算出する処理には接続していません。
+目標距離は /shoot_belt/target_distance (shoot_belt/srv/TargetDistance) で設定し、現在値を /shoot_belt/target_distance_state (std_msgs/msg/Float64, transient-local) で通知します。初期値3.0 m、設定上限1.0～8.0 m、増減幅0.05 mです。距離設定が成功すると、校正モデルから基準電流を補間し、UP[A]/DOWN[A]の補正量を加えた電流を次回Action用の設定値にします。補間範囲外のSETは拒否し、INCREASE/DECREASEは校正距離範囲とYAML設定範囲の共通範囲に制限します。校正範囲外への外挿は行いません。距離設定後は距離モデルモードに戻り、固定プリセットを押すと固定電流モードになります。
+
+### 距離→電流校正モデル
+
+shoot_belt_sequence起動時に distance_model_summary_csv で指定したCSVを一度読み込み、distance_model_experiment_date と一致する日付の行だけを使います。`command_current_a` を指示電流、`distance_m` を測定距離として扱い、空欄・0以下・非有限値は除外します。`initial_current_a` は校正電流には使用しません。
+
+同じ指示電流の測定距離について、中央値から distance_model_outlier_threshold_m [m] より大きく離れた値を外れ値として除外します。0.0を設定すると外れ値除外を無効にします。外れ値除外後のサンプル数が distance_model_min_samples_per_current 未満の指示電流は補間候補から外します。平均距離が指示電流の増加に対して単調増加する最初の区間だけを使用し、サンプル不足または単調性違反が現れた位置で区間を打ち切ります。区間の後ろにある点を再接続して補間することはありません。
+
+補間方式は distance_model_interpolation_method で `linear` または `pchip` を選択します。デフォルトは形状保持型のPCHIPです。起動時に指示電流ごとの平均距離、外れ値除外後のサンプル数、除外数、モデル採否をターミナルへ表示し、最後に補間に使用可能な指示電流区間と対応する距離範囲を表示します。モデルを読み込めない場合、距離設定は拒否され、固定電流プリセットまたは手動電流設定を選択するまでActionを受け付けません。
 
 /shoot_belt/operation_state (std_msgs/msg/UInt8) はshoot_beltが一元管理し、100 ms周期で通知します。状態コードは0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIREDです。READY以外ではAction Goalを受け付けません。Action正常終了時だけREADYに戻り、CANCEL/STOPではCANCELLED、非常停止・フィードバック異常・その他のAction失敗ではERRORになります。RESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから手動RESETを要求でき、RESET処理中はRESETTINGを維持します。原点初期化と安全確認がすべて成功した場合だけREADY、失敗時はRESET_FAILEDになります。異常状態はフィードバックが回復しただけでは解除されず、手動RESETが必要です。
 

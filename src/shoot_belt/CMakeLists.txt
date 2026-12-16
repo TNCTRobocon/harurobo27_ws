@@ -91,6 +91,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_command_ramp test/test_command_ramp.cpp)
   target_include_directories(test_command_ramp PRIVATE include)
+
+  ament_add_gtest(test_distance_current_model test/test_distance_current_model.cpp)
+  target_include_directories(test_distance_current_model PRIVATE include)
 endif()
 
 ament_export_include_directories(include)

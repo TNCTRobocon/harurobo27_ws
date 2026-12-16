@@ -177,6 +177,23 @@ shoot_belt_sequence:
     target_distance_service_name: /shoot_belt/target_distance
     target_distance_state_topic: /shoot_belt/target_distance_state
 
+    # 距離→電流の校正モデル。ノード起動時にsummary.csvを一度だけ読み込む。
+    # ~ はHOMEディレクトリに展開する。
+    distance_model_summary_csv: "~/.ros/shoot_belt_measurement/summary.csv"
+
+    # 読み込む実験日 (CSV timestampのYYYY-MM-DD部分と完全一致)。
+    distance_model_experiment_date: "2026-12-14"
+
+    # 距離から電流への補間方式: linear または pchip。
+    distance_model_interpolation_method: pchip
+
+    # 同じ指示電流の測定距離について、中央値からこの距離より大きく離れた値を除外する [m]。
+    # 0.0 の場合は外れ値除外を無効にする。
+    distance_model_outlier_threshold_m: 0.30
+
+    # 外れ値除外後、各指示電流でモデル候補とするために必要な最低サンプル数。
+    distance_model_min_samples_per_current: 3
+
     manual_fixed_bucket_current_a: 15.0 # 使用しない
 
     # GUIの「高」ボタンが設定する電流指令値 [A]（SET_FIXED_BUCKET_1）。

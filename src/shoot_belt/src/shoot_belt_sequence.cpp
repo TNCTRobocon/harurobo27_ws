@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <limits>
@@ -15,6 +16,7 @@
 
 #include "shoot_belt/msg/shoot_belt_command.hpp"
 #include "shoot_belt/command_ramp.hpp"
+#include "shoot_belt/distance_current_model.hpp"
 #include "shoot_belt/operation_state.hpp"
 #include "shoot_belt/origin_return.hpp"
 #include "shoot_belt/srv/manual_current.hpp"
@@ -144,8 +146,19 @@ public:
       "target_distance_service_name", "/shoot_belt/target_distance");
     target_distance_state_topic_ = declare_parameter<std::string>(
       "target_distance_state_topic", "/shoot_belt/target_distance_state");
+    distance_model_summary_csv_ = declare_parameter<std::string>(
+      "distance_model_summary_csv", "~/.ros/shoot_belt_measurement/summary.csv");
+    distance_model_experiment_date_ = declare_parameter<std::string>(
+      "distance_model_experiment_date", "2026-12-14");
+    distance_model_interpolation_method_ = declare_parameter<std::string>(
+      "distance_model_interpolation_method", "pchip");
+    distance_model_outlier_threshold_m_ = declare_parameter<double>(
+      "distance_model_outlier_threshold_m", 0.30);
+    distance_model_min_samples_per_current_ = declare_parameter<int>(
+      "distance_model_min_samples_per_current", 3);
 
     validateParameters();
+    loadDistanceCurrentModel();
     control_period_ = std::chrono::milliseconds(control_period_ms_);
 
     command_pub_ = create_publisher<shoot_belt::msg::ShootBeltCommand>(command_topic_, 20);
@@ -370,6 +383,118 @@ private:
     action_current_setpoint_pub_->publish(message);
   }
 
+  static std::string expandHomeDirectory(const std::string & path)
+  {
+    if (path.empty() || path[0] != '~' ||
+      (path.size() > 1 && path[1] != '/'))
+    {
+      return path;
+    }
+    const char * home = std::getenv("HOME");
+    if (home == nullptr || home[0] == '\0') {
+      return path;
+    }
+    return std::string(home) + path.substr(1);
+  }
+
+  void loadDistanceCurrentModel()
+  {
+    const std::string csv_path = expandHomeDirectory(distance_model_summary_csv_);
+    std::string error;
+    distance_model_available_ = distance_model_.load(
+      csv_path,
+      distance_model_experiment_date_,
+      distance_model_outlier_threshold_m_,
+      static_cast<std::size_t>(distance_model_min_samples_per_current_),
+      distance_model_interpolation_method_,
+      error);
+
+    RCLCPP_INFO(
+      get_logger(),
+      "========== Distance calibration: date=%s, method=%s, outlier threshold=%.3f m ==========",
+      distance_model_experiment_date_.c_str(),
+      distance_model_interpolation_method_.c_str(),
+      distance_model_outlier_threshold_m_);
+    RCLCPP_INFO(
+      get_logger(), "Current[A] | Mean distance[m] | Samples | Rejected | Model status");
+
+    std::size_t total_retained = 0;
+    std::size_t total_outliers = 0;
+    for (const auto & entry : distance_model_.entries()) {
+      total_retained += entry.sample_count;
+      total_outliers += entry.excluded_outlier_count;
+      if (std::isfinite(entry.mean_distance_m)) {
+        RCLCPP_INFO(
+          get_logger(), "%10.3f | %16.4f | %7zu | %8zu | %s",
+          entry.current_a, entry.mean_distance_m, entry.sample_count,
+          entry.excluded_outlier_count, entry.status.c_str());
+      } else {
+        RCLCPP_INFO(
+          get_logger(), "%10.3f | %16s | %7zu | %8zu | %s",
+          entry.current_a, "N/A", entry.sample_count,
+          entry.excluded_outlier_count, entry.status.c_str());
+      }
+    }
+
+    RCLCPP_INFO(
+      get_logger(),
+      "Date records=%zu, valid positive samples=%zu, retained=%zu, outliers=%zu, invalid/empty=%zu",
+      distance_model_.dateRecordCount(),
+      distance_model_.validMeasurementCount(),
+      total_retained,
+      total_outliers,
+      distance_model_.invalidRecordCount());
+
+    if (!distance_model_available_) {
+      shoot_current_setpoint_valid_ = false;
+      distance_current_mode_ = false;
+      RCLCPP_ERROR(
+        get_logger(),
+        "Distance calibration model is unavailable: %s. "
+        "Select a fixed manual current before sending an Action.",
+        error.c_str());
+      RCLCPP_ERROR(
+        get_logger(), "Usable command-current interval: NONE (no valid interpolation model)");
+      return;
+    }
+
+    RCLCPP_INFO(
+      get_logger(),
+      "Usable command-current interval: %.3f to %.3f A "
+      "(%zu calibration points; distance %.4f to %.4f m)",
+      distance_model_.minCurrentA(),
+      distance_model_.maxCurrentA(),
+      distance_model_.modelPointCount(),
+      distance_model_.minDistanceM(),
+      distance_model_.maxDistanceM());
+
+    double base_current_a = 0.0;
+    if (!distance_model_.currentForDistance(target_distance_m_, base_current_a)) {
+      shoot_current_setpoint_valid_ = false;
+      distance_current_mode_ = false;
+      RCLCPP_WARN(
+        get_logger(),
+        "Initial target distance %.3f m is outside the calibrated range "
+        "[%.4f, %.4f] m. Set a target distance inside the calibrated range "
+        "or select a fixed manual current.",
+        target_distance_m_,
+        distance_model_.minDistanceM(),
+        distance_model_.maxDistanceM());
+      return;
+    }
+
+    model_current_a_ = base_current_a;
+    manual_current_offset_a_ = 0.0;
+    shoot_current_a_ = std::clamp(
+      model_current_a_, manual_min_current_a_, manual_max_current_a_);
+    distance_current_mode_ = true;
+    shoot_current_setpoint_valid_ = true;
+    RCLCPP_INFO(
+      get_logger(),
+      "Initial target %.3f m -> model current %.3f A (manual offset %.3f A, final %.3f A)",
+      target_distance_m_, model_current_a_, manual_current_offset_a_, shoot_current_a_);
+  }
+
   void validateParameters()
   {
     const auto finite = [](double value) {return std::isfinite(value);};
@@ -450,6 +575,13 @@ private:
       throw std::invalid_argument(
         "Invalid target-distance settings: check initial value, positive step, and bounds");
     }
+    if (!finite(distance_model_outlier_threshold_m_) ||
+      distance_model_outlier_threshold_m_ < 0.0 ||
+      distance_model_min_samples_per_current_ < 2)
+    {
+      throw std::invalid_argument(
+        "Distance-model outlier threshold must be >= 0 and minimum samples must be >= 2");
+    }
     if (!finite(brake_wait_sec_) || brake_wait_sec_ < 0.0 ||
       control_period_ms_ <= 0 ||
       !finite(feedback_timeout_sec_) || feedback_timeout_sec_ <= 0.0 ||
@@ -513,6 +645,11 @@ private:
         operation_state_ = OperationState::ERROR;
         request_brake = true;
         RCLCPP_WARN(get_logger(), "Rejecting Action: another Action is already running");
+      } else if (!shoot_current_setpoint_valid_) {
+        RCLCPP_WARN(
+          get_logger(),
+          "Rejecting Action: no valid shot-current setpoint. Select a target distance "
+          "inside the calibrated range or choose a fixed manual current.");
       } else if (
         !std::isfinite(shoot_current_a_) ||
         shoot_current_a_ < min_shoot_current_a_ ||
@@ -585,46 +722,87 @@ private:
   {
     response->success = false;
     double updated_distance_m = 0.0;
+    double updated_base_current_a = 0.0;
+    double updated_current_a = 0.0;
+    double updated_offset_a = 0.0;
     {
-      // The distance is a next-Action setting. It is independent of the motor
-      // command and is protected by the same lock used to snapshot Action goals.
+      // The distance/current pair is committed atomically with respect to Action
+      // acceptance, so an Action can never snapshot a mixed setpoint.
       std::lock_guard<std::mutex> lock(goal_mutex_);
       response->distance_m = target_distance_m_;
+      if (!distance_model_available_) {
+        response->message = "Distance calibration model is unavailable";
+        return;
+      }
+
+      const double effective_min_m = std::max(
+        target_distance_min_m_, distance_model_.minDistanceM());
+      const double effective_max_m = std::min(
+        target_distance_max_m_, distance_model_.maxDistanceM());
+      if (effective_min_m > effective_max_m) {
+        response->message = "Configured target range does not overlap the calibrated distance range";
+        return;
+      }
+
       switch (request->operation) {
         case shoot_belt::srv::TargetDistance::Request::SET:
           if (!std::isfinite(request->distance_m)) {
             response->message = "Target distance must be finite";
             return;
           }
-          if (request->distance_m < target_distance_min_m_ ||
-            request->distance_m > target_distance_max_m_)
+          if (request->distance_m < effective_min_m ||
+            request->distance_m > effective_max_m)
           {
-            response->message = "Target distance is outside configured limits";
+            response->message = "Target distance is outside the calibrated range [" +
+              std::to_string(effective_min_m) + ", " +
+              std::to_string(effective_max_m) + "] m";
             return;
           }
           updated_distance_m = request->distance_m;
           break;
         case shoot_belt::srv::TargetDistance::Request::INCREASE:
-          updated_distance_m = std::min(
-            target_distance_m_ + target_distance_step_m_, target_distance_max_m_);
+          updated_distance_m = std::clamp(
+            target_distance_m_ + target_distance_step_m_,
+            effective_min_m, effective_max_m);
           break;
         case shoot_belt::srv::TargetDistance::Request::DECREASE:
-          updated_distance_m = std::max(
-            target_distance_m_ - target_distance_step_m_, target_distance_min_m_);
+          updated_distance_m = std::clamp(
+            target_distance_m_ - target_distance_step_m_,
+            effective_min_m, effective_max_m);
           break;
         default:
           response->message = "Unknown target-distance operation";
           return;
       }
 
+      if (!distance_model_.currentForDistance(updated_distance_m, updated_base_current_a)) {
+        response->message = "Could not calculate current for the requested distance";
+        return;
+      }
+
+      model_current_a_ = updated_base_current_a;
+      updated_current_a = std::clamp(
+        model_current_a_ + manual_current_offset_a_,
+        manual_min_current_a_, manual_max_current_a_);
+      shoot_current_a_ = updated_current_a;
+      updated_offset_a = manual_current_offset_a_;
+      distance_current_mode_ = true;
+      shoot_current_setpoint_valid_ = true;
       target_distance_m_ = updated_distance_m;
       response->success = true;
       response->distance_m = target_distance_m_;
-      response->message = "Target distance updated";
+      response->message = "Target distance and calculated current updated";
     }
 
     publishTargetDistanceState();
-    RCLCPP_INFO(get_logger(), "Target distance setpoint updated to %.3f m", updated_distance_m);
+    std_msgs::msg::Float32 current_state;
+    current_state.data = static_cast<float>(updated_current_a);
+    manual_current_state_pub_->publish(current_state);
+    RCLCPP_INFO(
+      get_logger(),
+      "Target distance %.3f m -> model current %.3f A + offset %.3f A = %.3f A",
+      updated_distance_m, updated_base_current_a,
+      updated_offset_a, updated_current_a);
   }
 
   void updateOperationState()
@@ -693,38 +871,63 @@ private:
     response->current_a = static_cast<float>(shoot_current_a_);
 
     double target_current_a = shoot_current_a_;
+    bool fixed_current_override = false;
     switch (request->operation) {
       case shoot_belt::srv::ManualCurrent::Request::SET_FIXED_BUCKET:
         // Keep the legacy operation ID and its configured value compatible.
         target_current_a = manual_fixed_bucket_current_a_;
+        fixed_current_override = true;
         break;
       case shoot_belt::srv::ManualCurrent::Request::SET_FIXED_BUCKET_1:
         target_current_a = manual_bucket_1_current_a_;
+        fixed_current_override = true;
         break;
       case shoot_belt::srv::ManualCurrent::Request::SET_FIXED_BUCKET_2:
         target_current_a = manual_bucket_2_current_a_;
+        fixed_current_override = true;
         break;
       case shoot_belt::srv::ManualCurrent::Request::SET_FIXED_BUCKET_3:
         target_current_a = manual_bucket_3_current_a_;
+        fixed_current_override = true;
         break;
       case shoot_belt::srv::ManualCurrent::Request::SET_MOVE:
         target_current_a = manual_move_current_a_;
+        fixed_current_override = true;
         break;
       case shoot_belt::srv::ManualCurrent::Request::INCREASE:
-        target_current_a += manual_current_step_a_;
-        break;
       case shoot_belt::srv::ManualCurrent::Request::DECREASE:
-        target_current_a -= manual_current_step_a_;
+      {
+        const double delta =
+          request->operation == shoot_belt::srv::ManualCurrent::Request::INCREASE ?
+          manual_current_step_a_ : -manual_current_step_a_;
+        if (distance_current_mode_) {
+          const double min_offset = manual_min_current_a_ - model_current_a_;
+          const double max_offset = manual_max_current_a_ - model_current_a_;
+          manual_current_offset_a_ = std::clamp(
+            manual_current_offset_a_ + delta, min_offset, max_offset);
+          target_current_a = model_current_a_ + manual_current_offset_a_;
+        } else {
+          target_current_a += delta;
+        }
         break;
+      }
       default:
         response->message = "Unknown shot-current setting operation";
         RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
         return;
     }
 
+    if (fixed_current_override) {
+      // Fixed presets are absolute manual overrides; distance mode is re-entered
+      // only when the operator changes the target distance again.
+      distance_current_mode_ = false;
+      manual_current_offset_a_ = 0.0;
+    }
+
     target_current_a = std::clamp(
       target_current_a, manual_min_current_a_, manual_max_current_a_);
     shoot_current_a_ = target_current_a;
+    shoot_current_setpoint_valid_ = true;
 
     publishManualCurrentState();
     response->success = true;
@@ -732,8 +935,10 @@ private:
     response->message =
       "Shot-current setpoint updated; no motor command was sent";
     RCLCPP_INFO(
-      get_logger(), "Shot-current setpoint updated to %.3f A (setting only)",
-      shoot_current_a_);
+      get_logger(),
+      "Shot-current setpoint updated to %.3f A (distance mode=%s, offset=%.3f A; setting only)",
+      shoot_current_a_, distance_current_mode_ ? "true" : "false",
+      manual_current_offset_a_);
   }
 
   void handleResetOrigin(
@@ -2158,7 +2363,15 @@ private:
   double target_distance_min_m_{1.0};
   double target_distance_max_m_{8.0};
   double target_distance_step_m_{0.05};
+  double model_current_a_{0.0};
+  double manual_current_offset_a_{0.0};
+  double distance_model_outlier_threshold_m_{0.30};
+  int distance_model_min_samples_per_current_{3};
   double active_target_distance_m_{3.0};
+  bool distance_model_available_{false};
+  bool distance_current_mode_{false};
+  bool shoot_current_setpoint_valid_{false};
+  shoot_belt::DistanceCurrentModel distance_model_;
   double manual_fixed_bucket_current_a_{1.0};
   double manual_bucket_1_current_a_{1.5};
   double manual_bucket_2_current_a_{0.5};
@@ -2181,6 +2394,9 @@ private:
   std::string manual_current_service_name_;
   std::string target_distance_service_name_;
   std::string target_distance_state_topic_;
+  std::string distance_model_summary_csv_;
+  std::string distance_model_experiment_date_;
+  std::string distance_model_interpolation_method_;
   std::string reset_origin_service_name_;
   std::string manual_current_state_topic_;
   std::string operation_state_topic_;
