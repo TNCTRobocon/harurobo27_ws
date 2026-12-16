@@ -185,10 +185,10 @@ shoot_belt_sequence:
     distance_model_summary_csv: "~/.ros/shoot_belt_measurement/summary.csv"
 
     # 読み込む実験日 (CSV timestampのYYYY-MM-DD部分と完全一致)。
-    distance_model_experiment_date: "2026-12-14"
+    distance_model_experiment_date: "2026-12-16"
 
     # 距離から電流への補間方式: linear または pchip。
-    distance_model_interpolation_method: pchip
+    distance_model_interpolation_method: linear
 
     # 同じ指示電流の測定距離について、中央値からこの距離より大きく離れた値を除外する [m]。
     # 0.0 の場合は外れ値除外を無効にする。
@@ -196,6 +196,10 @@ shoot_belt_sequence:
 
     # 外れ値除外後、各指示電流でモデル候補とするために必要な最低サンプル数。
     distance_model_min_samples_per_current: 3
+
+    # true: 0.5 A刻み（例: 10.0, 10.5, 11.0 A）の指示電流だけを校正に使用する。
+    # 判定許容誤差は1.0e-6 A。falseの場合は従来どおり全指示電流を使用する。
+    distance_model_half_amp_filter_enabled: false
 
     manual_fixed_bucket_current_a: 15.0 # 使用しない
 

@@ -36,6 +36,7 @@ public:
     double outlier_threshold_m,
     std::size_t min_samples_per_current,
     const std::string & interpolation_method,
+    bool half_amp_current_filter_enabled,
     std::string & error)
   {
     clear();
@@ -82,6 +83,8 @@ public:
       return false;
     }
 
+    half_amp_current_filter_enabled_ = half_amp_current_filter_enabled;
+
     std::map<std::int64_t, std::vector<double>> grouped_distances;
     std::map<std::int64_t, double> grouped_current_sums;
     std::map<std::int64_t, std::size_t> grouped_current_counts;
@@ -113,18 +116,33 @@ public:
         continue;
       }
 
+      ++valid_measurement_count_;
+
+      if (half_amp_current_filter_enabled_) {
+        const double nearest_half_amp = std::round(current_a * 2.0) / 2.0;
+        if (std::abs(current_a - nearest_half_amp) > kCurrentGridToleranceA) {
+          ++current_grid_excluded_count_;
+          continue;
+        }
+        // Normalize accepted values to the nominal 0.5 A grid point so tiny
+        // floating-point/CSV deviations cannot split one current group.
+        current_a = nearest_half_amp;
+      }
+
       // The measurement CSV writes current values to six decimal places.
       // Quantizing the grouping key to 0.001 A merges harmless CSV rounding noise.
       const auto key = static_cast<std::int64_t>(std::llround(current_a * 1000.0));
       grouped_distances[key].push_back(distance_m);
       grouped_current_sums[key] += current_a;
       ++grouped_current_counts[key];
-      ++valid_measurement_count_;
+      ++selected_measurement_count_;
     }
 
-    if (valid_measurement_count_ == 0) {
-      error = "no valid positive command_current_a/distance_m records for " +
-        experiment_date;
+    if (selected_measurement_count_ == 0) {
+      error = half_amp_current_filter_enabled_ ?
+        "no valid positive measurements remained after the 0.5 A current-grid filter for " +
+        experiment_date :
+        "no valid positive command_current_a/distance_m records for " + experiment_date;
       return false;
     }
 
@@ -262,11 +280,14 @@ public:
     return std::isfinite(current_a);
   }
 
+  static constexpr double currentGridToleranceA() {return kCurrentGridToleranceA;}
   bool ready() const {return ready_;}
   bool usesPchip() const {return use_pchip_;}
   const std::vector<DistanceCalibrationEntry> & entries() const {return entries_;}
   std::size_t dateRecordCount() const {return date_record_count_;}
   std::size_t validMeasurementCount() const {return valid_measurement_count_;}
+  std::size_t currentGridExcludedCount() const {return current_grid_excluded_count_;}
+  std::size_t selectedMeasurementCount() const {return selected_measurement_count_;}
   std::size_t invalidRecordCount() const {return invalid_record_count_;}
   std::size_t modelPointCount() const {return points_.size();}
   double minCurrentA() const {return ready_ ? points_.front().current_a : 0.0;}
@@ -275,6 +296,8 @@ public:
   double maxDistanceM() const {return ready_ ? points_.back().distance_m : 0.0;}
 
 private:
+  static constexpr double kCurrentGridToleranceA = 1.0e-6;
+
   struct Point
   {
     double distance_m;
@@ -371,11 +394,14 @@ private:
   {
     ready_ = false;
     use_pchip_ = true;
+    half_amp_current_filter_enabled_ = false;
     entries_.clear();
     points_.clear();
     pchip_slopes_.clear();
     date_record_count_ = 0;
     valid_measurement_count_ = 0;
+    current_grid_excluded_count_ = 0;
+    selected_measurement_count_ = 0;
     invalid_record_count_ = 0;
   }
 
@@ -434,11 +460,14 @@ private:
 
   bool ready_{false};
   bool use_pchip_{true};
+  bool half_amp_current_filter_enabled_{false};
   std::vector<DistanceCalibrationEntry> entries_;
   std::vector<Point> points_;
   std::vector<double> pchip_slopes_;
   std::size_t date_record_count_{0};
   std::size_t valid_measurement_count_{0};
+  std::size_t current_grid_excluded_count_{0};
+  std::size_t selected_measurement_count_{0};
   std::size_t invalid_record_count_{0};
 };
 

@@ -158,6 +158,8 @@ public:
       "distance_model_outlier_threshold_m", 0.30);
     distance_model_min_samples_per_current_ = declare_parameter<int>(
       "distance_model_min_samples_per_current", 3);
+    distance_model_half_amp_filter_enabled_ = declare_parameter<bool>(
+      "distance_model_half_amp_filter_enabled", false);
 
     validateParameters();
     loadDistanceCurrentModel();
@@ -411,14 +413,18 @@ private:
       distance_model_outlier_threshold_m_,
       static_cast<std::size_t>(distance_model_min_samples_per_current_),
       distance_model_interpolation_method_,
+      distance_model_half_amp_filter_enabled_,
       error);
 
     RCLCPP_INFO(
       get_logger(),
-      "========== Distance calibration: date=%s, method=%s, outlier threshold=%.3f m ==========",
+      "========== Distance calibration: date=%s, method=%s, outlier threshold=%.3f m, "
+      "0.5 A current filter=%s (tolerance=%.6f A) ==========",
       distance_model_experiment_date_.c_str(),
       distance_model_interpolation_method_.c_str(),
-      distance_model_outlier_threshold_m_);
+      distance_model_outlier_threshold_m_,
+      distance_model_half_amp_filter_enabled_ ? "enabled" : "disabled",
+      shoot_belt::DistanceCurrentModel::currentGridToleranceA());
     RCLCPP_INFO(
       get_logger(), "Current[A] | Mean distance[m] | Samples | Rejected | Model status");
 
@@ -442,9 +448,12 @@ private:
 
     RCLCPP_INFO(
       get_logger(),
-      "Date records=%zu, valid positive samples=%zu, retained=%zu, outliers=%zu, invalid/empty=%zu",
+      "Date records=%zu, valid positive samples=%zu, current-grid excluded=%zu, "
+      "selected samples=%zu, retained=%zu, outliers=%zu, invalid/empty=%zu",
       distance_model_.dateRecordCount(),
       distance_model_.validMeasurementCount(),
+      distance_model_.currentGridExcludedCount(),
+      distance_model_.selectedMeasurementCount(),
       total_retained,
       total_outliers,
       distance_model_.invalidRecordCount());
@@ -2375,6 +2384,7 @@ private:
   double manual_current_offset_a_{0.0};
   double distance_model_outlier_threshold_m_{0.30};
   int distance_model_min_samples_per_current_{3};
+  bool distance_model_half_amp_filter_enabled_{false};
   double active_target_distance_m_{3.0};
   bool distance_model_available_{false};
   bool distance_current_mode_{false};

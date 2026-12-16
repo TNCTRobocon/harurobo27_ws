@@ -65,7 +65,7 @@ TEST(DistanceCurrentModel, RemovesMedianOutliersAndStopsAtNonMonotonicCurrent)
 
   shoot_belt::DistanceCurrentModel model;
   std::string error;
-  ASSERT_TRUE(model.load(csv.path(), "2026-12-14", 0.30, 3, "linear", error)) << error;
+  ASSERT_TRUE(model.load(csv.path(), "2026-12-14", 0.30, 3, "linear", false, error)) << error;
 
   ASSERT_EQ(model.entries().size(), 5U);
   EXPECT_EQ(model.dateRecordCount(), 15U);
@@ -111,7 +111,7 @@ TEST(DistanceCurrentModel, PchipInterpolatesWithinRangeWithoutExtrapolation)
 
   shoot_belt::DistanceCurrentModel model;
   std::string error;
-  ASSERT_TRUE(model.load(csv.path(), "2026-12-14", 0.30, 3, "pchip", error)) << error;
+  ASSERT_TRUE(model.load(csv.path(), "2026-12-14", 0.30, 3, "pchip", false, error)) << error;
   EXPECT_TRUE(model.usesPchip());
 
   double current = 0.0;
@@ -138,8 +138,74 @@ TEST(DistanceCurrentModel, ZeroThresholdDisablesOutlierRejection)
 
   shoot_belt::DistanceCurrentModel model;
   std::string error;
-  ASSERT_TRUE(model.load(csv.path(), "2026-12-14", 0.0, 3, "linear", error)) << error;
+  ASSERT_TRUE(model.load(csv.path(), "2026-12-14", 0.0, 3, "linear", false, error)) << error;
   EXPECT_EQ(entryAt(model, 0).sample_count, 4U);
   EXPECT_EQ(entryAt(model, 0).excluded_outlier_count, 0U);
   EXPECT_DOUBLE_EQ(entryAt(model, 0).mean_distance_m, 1.2575);
+}
+
+
+TEST(DistanceCurrentModel, HalfAmpFilterAcceptsGridValuesWithinTolerance)
+{
+  TemporaryCsv csv(
+    "timestamp,command_current_a,distance_m\n"
+    "\"2026-12-16 12:00:00.000\",10.0,1.00\n"
+    "\"2026-12-16 12:01:00.000\",10.0,1.01\n"
+    "\"2026-12-16 12:02:00.000\",10.0,1.02\n"
+    "\"2026-12-16 12:03:00.000\",10.5000005,2.00\n"
+    "\"2026-12-16 12:04:00.000\",10.5000005,2.01\n"
+    "\"2026-12-16 12:05:00.000\",10.5000005,2.02\n"
+    "\"2026-12-16 12:06:00.000\",11.0000009,3.00\n"
+    "\"2026-12-16 12:07:00.000\",11.0000009,3.01\n"
+    "\"2026-12-16 12:08:00.000\",11.0000009,3.02\n"
+    "\"2026-12-16 12:09:00.000\",10.25,2.50\n"
+    "\"2026-12-16 12:10:00.000\",10.25,2.51\n"
+    "\"2026-12-16 12:11:00.000\",10.25,2.52\n"
+    "\"2026-12-16 12:12:00.000\",10.5000015,2.40\n"
+    "\"2026-12-16 12:13:00.000\",10.5000015,2.41\n"
+    "\"2026-12-16 12:14:00.000\",10.5000015,2.42\n");
+
+  shoot_belt::DistanceCurrentModel model;
+  std::string error;
+  ASSERT_TRUE(model.load(
+      csv.path(), "2026-12-16", 0.30, 3, "linear", true, error)) << error;
+
+  EXPECT_EQ(model.dateRecordCount(), 15U);
+  EXPECT_EQ(model.validMeasurementCount(), 15U);
+  EXPECT_EQ(model.currentGridExcludedCount(), 6U);
+  EXPECT_EQ(model.selectedMeasurementCount(), 9U);
+  ASSERT_EQ(model.entries().size(), 3U);
+
+  EXPECT_DOUBLE_EQ(entryAt(model, 0).current_a, 10.0);
+  EXPECT_DOUBLE_EQ(entryAt(model, 1).current_a, 10.5);
+  EXPECT_DOUBLE_EQ(entryAt(model, 2).current_a, 11.0);
+  for (const auto & entry : model.entries()) {
+    EXPECT_EQ(entry.sample_count, 3U);
+    EXPECT_TRUE(entry.used_in_model);
+  }
+  EXPECT_DOUBLE_EQ(model.minCurrentA(), 10.0);
+  EXPECT_DOUBLE_EQ(model.maxCurrentA(), 11.0);
+}
+
+TEST(DistanceCurrentModel, HalfAmpFilterDisabledKeepsOtherCurrentValues)
+{
+  TemporaryCsv csv(
+    "timestamp,command_current_a,distance_m\n"
+    "\"2026-12-16 12:00:00.000\",10.25,1.00\n"
+    "\"2026-12-16 12:01:00.000\",10.25,1.01\n"
+    "\"2026-12-16 12:02:00.000\",10.25,1.02\n"
+    "\"2026-12-16 12:03:00.000\",10.75,2.00\n"
+    "\"2026-12-16 12:04:00.000\",10.75,2.01\n"
+    "\"2026-12-16 12:05:00.000\",10.75,2.02\n");
+
+  shoot_belt::DistanceCurrentModel model;
+  std::string error;
+  ASSERT_TRUE(model.load(
+      csv.path(), "2026-12-16", 0.30, 3, "linear", false, error)) << error;
+
+  EXPECT_EQ(model.currentGridExcludedCount(), 0U);
+  EXPECT_EQ(model.selectedMeasurementCount(), 6U);
+  ASSERT_EQ(model.entries().size(), 2U);
+  EXPECT_DOUBLE_EQ(entryAt(model, 0).current_a, 10.25);
+  EXPECT_DOUBLE_EQ(entryAt(model, 1).current_a, 10.75);
 }

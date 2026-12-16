@@ -83,6 +83,8 @@ target_guiの /shoot_belt/manual_current サービスは、射出に使用する
 
 shoot_belt_sequence起動時に distance_model_summary_csv で指定したCSVを一度読み込み、distance_model_experiment_date と一致する日付の行だけを使います。`command_current_a` を指示電流、`distance_m` を測定距離として扱い、空欄・0以下・非有限値は除外します。`initial_current_a` は校正電流には使用しません。
 
+`distance_model_half_amp_filter_enabled` をtrueにすると、指示電流が0.5 A刻み（例: 10.0、10.5、11.0 A）の測定サンプルだけを使用します。判定は最も近い0.5 A刻みとの差が1.0e-6 A以内であることとし、採用した値はその刻みに正規化して集計します。falseの場合は従来どおり全指示電流を使用します。フィルターで除外した件数と選別後のサンプル数も起動ログに表示します。
+
 同じ指示電流の測定距離について、中央値から distance_model_outlier_threshold_m [m] より大きく離れた値を外れ値として除外します。0.0を設定すると外れ値除外を無効にします。外れ値除外後のサンプル数が distance_model_min_samples_per_current 未満の指示電流は補間候補から外します。平均距離が指示電流の増加に対して単調増加する最初の区間だけを使用し、サンプル不足または単調性違反が現れた位置で区間を打ち切ります。区間の後ろにある点を再接続して補間することはありません。
 
 補間方式は distance_model_interpolation_method で `linear` または `pchip` を選択します。デフォルトは形状保持型のPCHIPです。起動時に指示電流ごとの平均距離、外れ値除外後のサンプル数、除外数、モデル採否をターミナルへ表示し、最後に補間に使用可能な指示電流区間と対応する距離範囲を表示します。モデルを読み込めない場合、距離設定は拒否され、固定電流プリセットまたは手動電流設定を選択するまでActionを受け付けません。
