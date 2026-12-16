@@ -55,6 +55,7 @@ typed feedback topics
 | /shoot_belt/feedback/control_mode | std_msgs/msg/UInt8 | 現在の制御モード |
 | /shoot_belt/feedback/fault | std_msgs/msg/String | CAN RX側で発見した不正フィードバックやCANエラーフレーム |
 | /shoot_belt/operation_state | std_msgs/msg/UInt8 | 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIRED。100 ms周期、transient-local |
+| /shoot_belt/target_distance_state | std_msgs/msg/Float64 | 現在の目標距離設定値 [m]。transient-local |
 | /joy | sensor_msgs/msg/Joy | joy_nodeから受信するジョイスティック入力 |
 | /shoot_belt/stop | std_msgs/msg/Empty | 専用停止要求。ブレーキモード3と0 Aを指令 |
 | /shoot_belt/emergency_stop | std_msgs/msg/Bool | 非常停止状態入力。trueで停止、falseで入力解除。解除後も異常ラッチは維持 |
@@ -67,13 +68,16 @@ typed feedback topics
 | サービス | 型 | 用途 |
 |---|---|---|
 | /shoot_belt/manual_current | shoot_belt/srv/ManualCurrent | 次回の射出に使用する電流設定値の変更（モーター指令は送らない） |
+| /shoot_belt/target_distance | shoot_belt/srv/TargetDistance | 次回の射出に使用する目標距離の設定・増減（モーター指令は送らない） |
 | /shoot_belt/reset_origin | std_srvs/srv/Trigger | RESET_REQUIRED/CANCELLED/ERROR/RESET_FAILEDから手動原点初期化を実行 |
 
 ## 電流設定 GUI
 
-target_guiの /shoot_belt/manual_current サービスは、射出に使用する設定値を更新するだけです。「高」「中」「低」ボタンはmanual_bucket_1_current_a、manual_bucket_2_current_a、manual_bucket_3_current_a、「移動」ボタンはmanual_move_current_a（shoot_belt/config/shoot_belt.yaml）の値を設定し、UP/DOWNは設定値を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。
+target_guiの /shoot_belt/manual_current サービスは、射出に使用する電流設定値を更新するだけです。「高」「中」「低」ボタンはmanual_bucket_1_current_a、manual_bucket_2_current_a、manual_bucket_3_current_a、「移動」ボタンはmanual_move_current_a（shoot_belt/config/shoot_belt.yaml）の値を設定し、UP[A]/DOWN[A]は設定値を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。目標距離は別の /shoot_belt/target_distance サービスから設定します。
 
 現在の電流設定値は /shoot_belt/manual_current_state (std_msgs/msg/Float32) で通知します。Actionを受理した時点の設定値をそのアクション中は固定し、アクション中にGUIで変更した値は次回以降のアクションに使用します。
+
+目標距離は /shoot_belt/target_distance (shoot_belt/srv/TargetDistance) で設定し、現在値を /shoot_belt/target_distance_state (std_msgs/msg/Float64, transient-local) で通知します。初期値3.0 m、最小値1.0 m、最大値8.0 m、増減幅0.05 mです。SETでは範囲内の有限値のみ受け付け、INCREASE/DECREASEは設定範囲内に制限します。目標距離もActionを受理した時点で固定し、その後のGUI変更は次回以降のActionに適用します。現段階では目標距離の保持・受け渡しまでで、距離から射出電流を算出する処理には接続していません。
 
 /shoot_belt/operation_state (std_msgs/msg/UInt8) はshoot_beltが一元管理し、100 ms周期で通知します。状態コードは0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIREDです。READY以外ではAction Goalを受け付けません。Action正常終了時だけREADYに戻り、CANCEL/STOPではCANCELLED、非常停止・フィードバック異常・その他のAction失敗ではERRORになります。RESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから手動RESETを要求でき、RESET処理中はRESETTINGを維持します。原点初期化と安全確認がすべて成功した場合だけREADY、失敗時はRESET_FAILEDになります。異常状態はフィードバックが回復しただけでは解除されず、手動RESETが必要です。
 

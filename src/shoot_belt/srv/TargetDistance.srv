@@ -1,0 +1,12 @@
+uint8 SET=0
+uint8 INCREASE=1
+uint8 DECREASE=2
+
+uint8 operation
+float64 distance_m
+
+---
+
+bool success
+float64 distance_m
+string message

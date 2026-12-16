@@ -11,10 +11,10 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
-from shoot_belt.srv import ManualCurrent
+from shoot_belt.srv import ManualCurrent, TargetDistance
 from sequence_interfaces.action import Sequence
 
-from std_msgs.msg import Bool, Empty, Float32, UInt8
+from std_msgs.msg import Bool, Empty, Float32, Float64, UInt8
 
 from std_srvs.srv import Trigger
 
@@ -32,6 +32,10 @@ class TargetGui(Node):
         self.declare_parameter(
             'state_topic', '/shoot_belt/manual_current_state')
         self.declare_parameter(
+            'target_distance_service_name', '/shoot_belt/target_distance')
+        self.declare_parameter(
+            'target_distance_state_topic', '/shoot_belt/target_distance_state')
+        self.declare_parameter(
             'operation_state_topic', '/shoot_belt/operation_state')
         self.declare_parameter('operation_state_timeout_sec', 1.0)
         self.declare_parameter('reload_execute_action_name', '/reload/execute')
@@ -45,6 +49,10 @@ class TargetGui(Node):
         self.reset_origin_service_name = str(
             self.get_parameter('reset_origin_service_name').value)
         self.state_topic = str(self.get_parameter('state_topic').value)
+        self.target_distance_service_name = str(
+            self.get_parameter('target_distance_service_name').value)
+        self.target_distance_state_topic = str(
+            self.get_parameter('target_distance_state_topic').value)
         self.operation_state_topic = str(
             self.get_parameter('operation_state_topic').value)
         self.operation_state_timeout_sec = float(
@@ -69,6 +77,8 @@ class TargetGui(Node):
         self.reset_request_id = 0
         self.reset_status_after_id = None
         self.operation_request_timeout_after_id = None
+        self.target_distance_request_in_flight = False
+        self.target_distance_request_timeout_after_id = None
         self.operation_state = None
         self.reload_ready = False
         self.reload_request_in_flight = False
@@ -82,6 +92,8 @@ class TargetGui(Node):
         self.reload_reset_retry_needed = False
 
         self.client = self.create_client(ManualCurrent, self.service_name)
+        self.target_distance_client = self.create_client(
+            TargetDistance, self.target_distance_service_name)
         self.stop_publisher = self.create_publisher(Empty, self.stop_topic, 10)
         self.reset_origin_client = self.create_client(
             Trigger, self.reset_origin_service_name)
@@ -97,6 +109,9 @@ class TargetGui(Node):
             Float32, self.state_topic, self._on_current_state, state_qos)
         self.operation_state_sub = self.create_subscription(
             UInt8, self.operation_state_topic, self._on_operation_state, state_qos)
+        self.target_distance_state_sub = self.create_subscription(
+            Float64, self.target_distance_state_topic,
+            self._on_target_distance_state, state_qos)
         self.reload_ready_sub = self.create_subscription(
             Bool, self.reload_ready_topic, self._on_reload_ready, state_qos)
 
@@ -243,63 +258,102 @@ class TargetGui(Node):
             row=0, column=1, rowspan=2, sticky='nsew', padx=(6, 0), pady=0)
         self.right_frame.grid_rowconfigure(0, weight=1, uniform='right')
         self.right_frame.grid_rowconfigure(1, weight=1, uniform='right')
-        self.right_frame.grid_columnconfigure(0, weight=1)
+        self.right_frame.grid_columnconfigure(0, weight=1, uniform='right_columns')
+        self.right_frame.grid_columnconfigure(1, weight=1, uniform='right_columns')
 
         self.up_button = tk.Button(
             self.right_frame,
-            text='UP',
+            text='UP[A]',
             command=lambda: self._send_operation(
                 ManualCurrent.Request.INCREASE),
-            font=('Sans', 28, 'bold'),
+            font=('Sans', 23, 'bold'),
             bg='#36865a', fg='white',
             activebackground='#49a873', activeforeground='white',
             relief=tk.FLAT, bd=0, takefocus=False,
         )
         self.up_button.grid(
-            row=0, column=0, sticky='nsew', pady=(0, 5))
+            row=0, column=0, sticky='nsew', padx=(0, 3), pady=(0, 5))
+
+        self.distance_up_button = tk.Button(
+            self.right_frame,
+            text='UP[m]',
+            command=lambda: self._send_target_distance(
+                TargetDistance.Request.INCREASE),
+            font=('Sans', 23, 'bold'),
+            bg='#36865a', fg='white',
+            activebackground='#49a873', activeforeground='white',
+            relief=tk.FLAT, bd=0, takefocus=False,
+        )
+        self.distance_up_button.grid(
+            row=0, column=1, sticky='nsew', padx=(3, 0), pady=(0, 5))
 
         self.down_button = tk.Button(
             self.right_frame,
-            text='DOWN',
+            text='DOWN[A]',
             command=lambda: self._send_operation(
                 ManualCurrent.Request.DECREASE),
-            font=('Sans', 28, 'bold'),
+            font=('Sans', 23, 'bold'),
             bg='#a64d4d', fg='white',
             activebackground='#c76363', activeforeground='white',
             relief=tk.FLAT, bd=0, takefocus=False,
         )
         self.down_button.grid(
-            row=1, column=0, sticky='nsew', pady=(0, 0))
+            row=1, column=0, sticky='nsew', padx=(0, 3), pady=(0, 0))
 
-        # Current and operation-state indicators occupy the lower root row.
+        self.distance_down_button = tk.Button(
+            self.right_frame,
+            text='DOWN[m]',
+            command=lambda: self._send_target_distance(
+                TargetDistance.Request.DECREASE),
+            font=('Sans', 23, 'bold'),
+            bg='#a64d4d', fg='white',
+            activebackground='#c76363', activeforeground='white',
+            relief=tk.FLAT, bd=0, takefocus=False,
+        )
+        self.distance_down_button.grid(
+            row=1, column=1, sticky='nsew', padx=(3, 0), pady=(0, 0))
+
+        # Current, operation-state, and target-distance indicators share
+        # the lower row in three compact columns.
         self.footer = tk.Frame(self.root, bg='#303134')
         self.footer.grid(
             row=1, column=1, sticky='nsew', padx=(5, 10), pady=(5, 10))
         self.footer.grid_rowconfigure(0, weight=1)
-        self.footer.grid_columnconfigure(0, weight=1, uniform='footer')
-        self.footer.grid_columnconfigure(1, weight=1, uniform='footer')
+        for column in range(3):
+            self.footer.grid_columnconfigure(column, weight=1, uniform='footer')
 
         self.current_var = tk.StringVar(value='--.-- A')
         self.current_label = tk.Label(
             self.footer,
             textvariable=self.current_var,
-            font=('Sans', 52, 'bold'),
+            font=('Sans', 34, 'bold'),
             fg='white', bg='#303134',
             anchor='center',
         )
         self.current_label.grid(
-            row=0, column=0, sticky='nsew', padx=(12, 6), pady=8)
+            row=0, column=0, sticky='nsew', padx=(8, 4), pady=8)
 
         self.operation_state_var = tk.StringVar(value='NO LINK')
         self.operation_state_label = tk.Label(
             self.footer,
             textvariable=self.operation_state_var,
-            font=('Sans', 56, 'bold'),
+            font=('Sans', 24, 'bold'),
             fg='#9aa0a6', bg='#303134',
             anchor='center',
         )
         self.operation_state_label.grid(
-            row=0, column=1, sticky='nsew', padx=(6, 12), pady=8)
+            row=0, column=1, sticky='nsew', padx=4, pady=8)
+
+        self.target_distance_var = tk.StringVar(value='--.-- m')
+        self.target_distance_label = tk.Label(
+            self.footer,
+            textvariable=self.target_distance_var,
+            font=('Sans', 34, 'bold'),
+            fg='white', bg='#303134',
+            anchor='center',
+        )
+        self.target_distance_label.grid(
+            row=0, column=2, sticky='nsew', padx=(4, 8), pady=8)
 
         self._update_reload_button_state()
         self.root.update_idletasks()
@@ -322,6 +376,10 @@ class TargetGui(Node):
         if math.isfinite(message.data):
             self.event_queue.put(('current_state', float(message.data)))
 
+    def _on_target_distance_state(self, message):
+        if math.isfinite(message.data):
+            self.event_queue.put(('target_distance_state', float(message.data)))
+
     def _on_operation_state(self, message):
         # shoot_belt publishes all seven states (0..6) periodically with
         # transient-local durability. Record receipt time independently from
@@ -335,13 +393,13 @@ class TargetGui(Node):
 
     def _set_operation_state(self, state):
         state_display = {
-            0: ('ERROR', '#e45b5b', 56),
-            1: ('WAIT', '#e0b45b', 56),
-            2: ('OK', '#55b878', 56),
-            3: ('CANCELLED', '#e0b45b', 36),
-            4: ('RESETTING', '#e0b45b', 36),
-            5: ('RESET FAILED', '#e45b5b', 32),
-            6: ('RESET REQUIRED', '#e0b45b', 30),
+            0: ('ERROR', '#e45b5b', 26),
+            1: ('WAIT', '#e0b45b', 26),
+            2: ('OK', '#55b878', 34),
+            3: ('CANCELLED', '#e0b45b', 22),
+            4: ('RESETTING', '#e0b45b', 22),
+            5: ('RESET FAILED', '#e45b5b', 20),
+            6: ('RESET REQUIRED', '#e0b45b', 19),
         }
         if state not in state_display:
             return
@@ -610,6 +668,64 @@ class TargetGui(Node):
         except Exception as exc:
             self.event_queue.put(('service_error', str(exc)))
 
+    def _send_target_distance(self, operation):
+        if (self.operation_state_stale or self.operation_state is None or
+                self.operation_state == 4 or self.reset_request_in_flight or
+                self.target_distance_request_in_flight):
+            return
+        if not self.target_distance_client.service_is_ready():
+            self.get_logger().warning(
+                'Target-distance service is unavailable: '
+                f'{self.target_distance_service_name}')
+            return
+
+        request = TargetDistance.Request()
+        request.operation = int(operation)
+        self.target_distance_request_in_flight = True
+        self._update_target_distance_buttons_state()
+        try:
+            future = self.target_distance_client.call_async(request)
+            future.add_done_callback(self._on_target_distance_done)
+            self.target_distance_request_timeout_after_id = self.root.after(
+                5000, self._on_target_distance_request_timeout)
+        except Exception as exc:
+            self.target_distance_request_in_flight = False
+            self.get_logger().error(f'Target-distance request failed: {exc}')
+            self._update_target_distance_buttons_state()
+
+    def _on_target_distance_done(self, future):
+        try:
+            self.event_queue.put(('target_distance_result', future.result()))
+        except Exception as exc:
+            self.event_queue.put(('target_distance_error', str(exc)))
+
+    def _cancel_target_distance_request_timeout(self):
+        if self.target_distance_request_timeout_after_id is not None:
+            try:
+                self.root.after_cancel(self.target_distance_request_timeout_after_id)
+            except tk.TclError:
+                pass
+            self.target_distance_request_timeout_after_id = None
+
+    def _on_target_distance_request_timeout(self):
+        self.target_distance_request_timeout_after_id = None
+        if self.target_distance_request_in_flight:
+            self.get_logger().error(
+                'Target-distance service response has not arrived after 5 seconds; '
+                'the distance buttons remain disabled until the request outcome is known')
+
+    def _update_target_distance_buttons_state(self):
+        enabled = (
+            not self.operation_state_stale and
+            self.operation_state is not None and
+            self.operation_state != 4 and
+            not self.reset_request_in_flight and
+            not self.target_distance_request_in_flight
+        )
+        state = tk.NORMAL if enabled else tk.DISABLED
+        self.distance_up_button.configure(state=state)
+        self.distance_down_button.configure(state=state)
+
     def _send_reload(self):
         if (not self.reload_ready or self.operation_state != 2 or
                 self.reload_request_in_flight or self.reset_request_in_flight):
@@ -668,6 +784,25 @@ class TargetGui(Node):
                 event, payload = self.event_queue.get_nowait()
                 if event == 'current_state':
                     self.current_var.set(f'{payload:.2f} A')
+                elif event == 'target_distance_state':
+                    self.target_distance_var.set(f'{payload:.2f} m')
+                elif event == 'target_distance_result':
+                    self.target_distance_request_in_flight = False
+                    self._cancel_target_distance_request_timeout()
+                    if payload.success and math.isfinite(payload.distance_m):
+                        self.target_distance_var.set(f'{payload.distance_m:.2f} m')
+                        self.get_logger().info(
+                            f'Target distance updated: {payload.distance_m:.2f} m')
+                    else:
+                        self.get_logger().warning(
+                            f'Target distance rejected: {payload.message}')
+                    self._update_target_distance_buttons_state()
+                elif event == 'target_distance_error':
+                    self.target_distance_request_in_flight = False
+                    self._cancel_target_distance_request_timeout()
+                    self.get_logger().error(
+                        f'Target-distance service call failed: {payload}')
+                    self._update_target_distance_buttons_state()
                 elif event == 'operation_state':
                     self._set_operation_state(payload)
                 elif event == 'service_result':
@@ -755,7 +890,7 @@ class TargetGui(Node):
         self.reload_ready = False
         self.operation_state_var.set('NO LINK')
         self.operation_state_label.configure(
-            fg='#9aa0a6', font=('Sans', 36, 'bold'))
+            fg='#9aa0a6', font=('Sans', 24, 'bold'))
         self.get_logger().error(
             'shoot_belt operation-state updates timed out; '
             'RESET and manual controls are disabled until state updates resume')
@@ -776,6 +911,7 @@ class TargetGui(Node):
         state = tk.NORMAL if enabled else tk.DISABLED
         for button in (*self.fixed_buttons, self.up_button, self.down_button):
             button.configure(state=state)
+        self._update_target_distance_buttons_state()
         self._update_reload_button_state()
 
     def _cancel_operation_request_timeout(self):

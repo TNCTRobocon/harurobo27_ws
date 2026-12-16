@@ -18,12 +18,14 @@
 #include "shoot_belt/operation_state.hpp"
 #include "shoot_belt/origin_return.hpp"
 #include "shoot_belt/srv/manual_current.hpp"
+#include "shoot_belt/srv/target_distance.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "std_srvs/srv/trigger.hpp"
 #include "sequence_interfaces/action/sequence.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32.hpp"
+#include "std_msgs/msg/float64.hpp"
 #include "std_msgs/msg/empty.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "std_msgs/msg/u_int8.hpp"
@@ -134,6 +136,15 @@ public:
     manual_min_current_a_ = declare_parameter<double>("manual_min_current_a", 0.1);
     manual_max_current_a_ = declare_parameter<double>("manual_max_current_a", 10.0);
 
+    target_distance_m_ = declare_parameter<double>("target_distance_m", 3.0);
+    target_distance_min_m_ = declare_parameter<double>("target_distance_min_m", 1.0);
+    target_distance_max_m_ = declare_parameter<double>("target_distance_max_m", 8.0);
+    target_distance_step_m_ = declare_parameter<double>("target_distance_step_m", 0.05);
+    target_distance_service_name_ = declare_parameter<std::string>(
+      "target_distance_service_name", "/shoot_belt/target_distance");
+    target_distance_state_topic_ = declare_parameter<std::string>(
+      "target_distance_state_topic", "/shoot_belt/target_distance_state");
+
     validateParameters();
     control_period_ = std::chrono::milliseconds(control_period_ms_);
 
@@ -146,6 +157,8 @@ public:
       manual_current_state_topic_, rclcpp::QoS(1).transient_local());
     operation_state_pub_ = create_publisher<std_msgs::msg::UInt8>(
       operation_state_topic_, rclcpp::QoS(1).transient_local());
+    target_distance_state_pub_ = create_publisher<std_msgs::msg::Float64>(
+      target_distance_state_topic_, rclcpp::QoS(1).transient_local());
     operation_state_timer_ = create_wall_timer(
       100ms, std::bind(&ShootBeltController::updateOperationState, this));
 
@@ -189,12 +202,17 @@ public:
       manual_current_service_name_,
       std::bind(&ShootBeltController::handleManualCurrent, this,
         std::placeholders::_1, std::placeholders::_2));
+    target_distance_service_ = create_service<shoot_belt::srv::TargetDistance>(
+      target_distance_service_name_,
+      std::bind(&ShootBeltController::handleTargetDistance, this,
+        std::placeholders::_1, std::placeholders::_2));
     reset_origin_service_ = create_service<std_srvs::srv::Trigger>(
       reset_origin_service_name_,
       std::bind(&ShootBeltController::handleResetOrigin, this,
         std::placeholders::_1, std::placeholders::_2),
       rclcpp::ServicesQoS(), origin_reset_callback_group_);
     publishManualCurrentState();
+    publishTargetDistanceState();
 
     action_server_ = rclcpp_action::create_server<Action>(
       this,
@@ -421,6 +439,17 @@ private:
       throw std::invalid_argument(
         "Invalid manual-current settings: check fixed value, step, and bounds");
     }
+    if (!finite(target_distance_m_) || !finite(target_distance_min_m_) ||
+      !finite(target_distance_max_m_) || !finite(target_distance_step_m_) ||
+      target_distance_min_m_ < 0.0 ||
+      target_distance_max_m_ <= target_distance_min_m_ ||
+      target_distance_step_m_ <= 0.0 ||
+      target_distance_m_ < target_distance_min_m_ ||
+      target_distance_m_ > target_distance_max_m_)
+    {
+      throw std::invalid_argument(
+        "Invalid target-distance settings: check initial value, positive step, and bounds");
+    }
     if (!finite(brake_wait_sec_) || brake_wait_sec_ < 0.0 ||
       control_period_ms_ <= 0 ||
       !finite(feedback_timeout_sec_) || feedback_timeout_sec_ <= 0.0 ||
@@ -458,6 +487,7 @@ private:
     bool accepted = false;
     bool request_brake = false;
     double accepted_current_setpoint_a = 0.0;
+    double accepted_target_distance_m = 0.0;
     {
       // This mutex serializes Goal acceptance with RESET and all safety-state
       // transitions. Only READY can atomically become RUNNING.
@@ -499,6 +529,10 @@ private:
         // retained for the next shot and do not alter this one.
         active_shoot_current_a_ = shoot_current_a_;
         accepted_current_setpoint_a = active_shoot_current_a_;
+        // Freeze the selected target distance alongside the current setpoint.
+        // A later GUI change applies only to the next Action.
+        active_target_distance_m_ = target_distance_m_;
+        accepted_target_distance_m = active_target_distance_m_;
         active_.store(true);
         operation_state_ = OperationState::RUNNING;
         accepted = true;
@@ -518,6 +552,10 @@ private:
       static_cast<uint8_t>(OperationState::RUNNING);
     operation_state_pub_->publish(operation_state_message);
     publishActionCurrentSetpoint(goal_id, accepted_current_setpoint_a);
+    RCLCPP_INFO(
+      get_logger(),
+      "Action accepted with setpoints: current=%.3f A, target_distance=%.3f m",
+      accepted_current_setpoint_a, accepted_target_distance_m);
     publishTimingEvent(goal_id, "server_goal_accept_decision");
     return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
   }
@@ -527,6 +565,66 @@ private:
     std_msgs::msg::Float32 state;
     state.data = static_cast<float>(shoot_current_a_);
     manual_current_state_pub_->publish(state);
+  }
+
+  void publishTargetDistanceState()
+  {
+    double distance_m = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      distance_m = target_distance_m_;
+    }
+    std_msgs::msg::Float64 state;
+    state.data = distance_m;
+    target_distance_state_pub_->publish(state);
+  }
+
+  void handleTargetDistance(
+    const std::shared_ptr<shoot_belt::srv::TargetDistance::Request> request,
+    std::shared_ptr<shoot_belt::srv::TargetDistance::Response> response)
+  {
+    response->success = false;
+    double updated_distance_m = 0.0;
+    {
+      // The distance is a next-Action setting. It is independent of the motor
+      // command and is protected by the same lock used to snapshot Action goals.
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      response->distance_m = target_distance_m_;
+      switch (request->operation) {
+        case shoot_belt::srv::TargetDistance::Request::SET:
+          if (!std::isfinite(request->distance_m)) {
+            response->message = "Target distance must be finite";
+            return;
+          }
+          if (request->distance_m < target_distance_min_m_ ||
+            request->distance_m > target_distance_max_m_)
+          {
+            response->message = "Target distance is outside configured limits";
+            return;
+          }
+          updated_distance_m = request->distance_m;
+          break;
+        case shoot_belt::srv::TargetDistance::Request::INCREASE:
+          updated_distance_m = std::min(
+            target_distance_m_ + target_distance_step_m_, target_distance_max_m_);
+          break;
+        case shoot_belt::srv::TargetDistance::Request::DECREASE:
+          updated_distance_m = std::max(
+            target_distance_m_ - target_distance_step_m_, target_distance_min_m_);
+          break;
+        default:
+          response->message = "Unknown target-distance operation";
+          return;
+      }
+
+      target_distance_m_ = updated_distance_m;
+      response->success = true;
+      response->distance_m = target_distance_m_;
+      response->message = "Target distance updated";
+    }
+
+    publishTargetDistanceState();
+    RCLCPP_INFO(get_logger(), "Target distance setpoint updated to %.3f m", updated_distance_m);
   }
 
   void updateOperationState()
@@ -2056,6 +2154,11 @@ private:
   double origin_reset_timeout_sec_{0.5};
   double origin_reset_retry_interval_sec_{0.1};
   double active_shoot_current_a_{0.0};
+  double target_distance_m_{3.0};
+  double target_distance_min_m_{1.0};
+  double target_distance_max_m_{8.0};
+  double target_distance_step_m_{0.05};
+  double active_target_distance_m_{3.0};
   double manual_fixed_bucket_current_a_{1.0};
   double manual_bucket_1_current_a_{1.5};
   double manual_bucket_2_current_a_{0.5};
@@ -2076,6 +2179,8 @@ private:
   std::string timing_event_topic_;
   std::string action_current_setpoint_topic_;
   std::string manual_current_service_name_;
+  std::string target_distance_service_name_;
+  std::string target_distance_state_topic_;
   std::string reset_origin_service_name_;
   std::string manual_current_state_topic_;
   std::string operation_state_topic_;
@@ -2088,10 +2193,12 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_event_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr action_current_setpoint_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr target_distance_state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr operation_state_pub_;
   rclcpp::TimerBase::SharedPtr operation_state_timer_;
   rclcpp::TimerBase::SharedPtr startup_initialization_timer_;
   rclcpp::Service<shoot_belt::srv::ManualCurrent>::SharedPtr manual_current_service_;
+  rclcpp::Service<shoot_belt::srv::TargetDistance>::SharedPtr target_distance_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_origin_service_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr position_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr velocity_sub_;
