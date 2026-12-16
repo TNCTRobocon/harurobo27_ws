@@ -159,6 +159,9 @@ shoot_belt_sequence:
     # モーターの実測電流値ではない。
     manual_current_state_topic: /shoot_belt/manual_current_state
 
+    # UP/DOWN補正量 [A] の状態通知トピック。
+    manual_current_offset_topic: /shoot_belt/manual_current_offset
+
     # 射出Actionの受付状態を通知するトピック (std_msgs/UInt8)。
     # 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIRED。100 ms周期で通知。
     operation_state_topic: /shoot_belt/operation_state

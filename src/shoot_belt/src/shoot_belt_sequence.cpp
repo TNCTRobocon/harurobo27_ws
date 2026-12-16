@@ -122,6 +122,8 @@ public:
       "reset_origin_service_name", "/shoot_belt/reset_origin");
     manual_current_state_topic_ = declare_parameter<std::string>(
       "manual_current_state_topic", "/shoot_belt/manual_current_state");
+    manual_current_offset_topic_ = declare_parameter<std::string>(
+      "manual_current_offset_topic", "/shoot_belt/manual_current_offset");
     operation_state_topic_ = declare_parameter<std::string>(
       "operation_state_topic", "/shoot_belt/operation_state");
     manual_fixed_bucket_current_a_ =
@@ -168,6 +170,8 @@ public:
       action_current_setpoint_topic_, rclcpp::QoS(10));
     manual_current_state_pub_ = create_publisher<std_msgs::msg::Float32>(
       manual_current_state_topic_, rclcpp::QoS(1).transient_local());
+    manual_current_offset_pub_ = create_publisher<std_msgs::msg::Float32>(
+      manual_current_offset_topic_, rclcpp::QoS(1).transient_local());
     operation_state_pub_ = create_publisher<std_msgs::msg::UInt8>(
       operation_state_topic_, rclcpp::QoS(1).transient_local());
     target_distance_state_pub_ = create_publisher<std_msgs::msg::Float64>(
@@ -702,6 +706,10 @@ private:
     std_msgs::msg::Float32 state;
     state.data = static_cast<float>(shoot_current_a_);
     manual_current_state_pub_->publish(state);
+
+    std_msgs::msg::Float32 offset_state;
+    offset_state.data = static_cast<float>(manual_current_offset_a_);
+    manual_current_offset_pub_->publish(offset_state);
   }
 
   void publishTargetDistanceState()
@@ -2399,6 +2407,7 @@ private:
   std::string distance_model_interpolation_method_;
   std::string reset_origin_service_name_;
   std::string manual_current_state_topic_;
+  std::string manual_current_offset_topic_;
   std::string operation_state_topic_;
   std::chrono::milliseconds control_period_{10};
 
@@ -2409,6 +2418,7 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_event_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr action_current_setpoint_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_offset_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr target_distance_state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr operation_state_pub_;
   rclcpp::TimerBase::SharedPtr operation_state_timer_;
