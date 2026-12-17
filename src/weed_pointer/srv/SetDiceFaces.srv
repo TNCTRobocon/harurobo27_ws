@@ -1,0 +1,6 @@
+# Selected dice faces. Both values are in the range 1..6.
+uint8 left_face
+uint8 right_face
+---
+bool success
+string message

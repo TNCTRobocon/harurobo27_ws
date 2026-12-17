@@ -31,6 +31,19 @@
       <div id="upper-half" class="court-half"></div>
       <div id="lower-half" class="court-half"></div>
     </section>
+
+    <section class="dice-panel" aria-label="サイコロの面選択">
+      <div class="dice-group">
+        <h2>左面</h2>
+        <div id="left-dice-buttons" class="dice-buttons"></div>
+      </div>
+      <div class="dice-group">
+        <h2>右面</h2>
+        <div id="right-dice-buttons" class="dice-buttons"></div>
+      </div>
+      <p id="dice-send-status" class="dice-send-status" role="status"
+         aria-live="polite">左右を選択すると組み合わせをROS 2へ送信します</p>
+    </section>
   </main>
 </body>
 </html>

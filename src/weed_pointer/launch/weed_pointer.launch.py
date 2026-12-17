@@ -27,6 +27,11 @@ def generate_launch_description():
             description='ROS 2 service receiving complete selection snapshots.',
         ),
         DeclareLaunchArgument(
+            'dice_service_name',
+            default_value='/weed_pointer/set_dice_faces',
+            description='ROS 2 service receiving the selected left/right dice faces.',
+        ),
+        DeclareLaunchArgument(
             'service_timeout_sec',
             default_value='2.0',
             description='Timeout for one ROS 2 service request.',
@@ -43,6 +48,7 @@ def generate_launch_description():
             'web_bind_address': LaunchConfiguration('web_bind_address'),
             'advertise_ip': LaunchConfiguration('advertise_ip'),
             'selection_service_name': LaunchConfiguration('selection_service_name'),
+            'dice_service_name': LaunchConfiguration('dice_service_name'),
             'service_timeout_sec': LaunchConfiguration('service_timeout_sec'),
         }],
     )

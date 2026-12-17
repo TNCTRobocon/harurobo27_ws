@@ -6,7 +6,7 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import rclpy
 import uvicorn
@@ -14,16 +14,22 @@ from ament_index_python.packages import get_package_share_directory
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from weed_pointer.srv import SetSelection
+from weed_pointer.srv import SetDiceFaces, SetSelection
 
 
 class SelectionPayload(BaseModel):
     opposite_court: bool
     selected_area_ids: List[int]
     selected_cell_ids: List[int]
+
+
+class DiceFacesPayload(BaseModel):
+    # None means that this side has not been selected yet.
+    left_face: Optional[StrictInt] = None
+    right_face: Optional[StrictInt] = None
 
 
 class WeedPointerNode(Node):
@@ -36,6 +42,9 @@ class WeedPointerNode(Node):
         self.declare_parameter(
             'selection_service_name', '/weed_pointer/set_selection'
         )
+        self.declare_parameter(
+            'dice_service_name', '/weed_pointer/set_dice_faces'
+        )
         self.declare_parameter('service_timeout_sec', 2.0)
 
         self.web_bind_address = str(
@@ -45,6 +54,9 @@ class WeedPointerNode(Node):
         self.advertise_ip = str(self.get_parameter('advertise_ip').value).strip()
         self.selection_service_name = str(
             self.get_parameter('selection_service_name').value
+        )
+        self.dice_service_name = str(
+            self.get_parameter('dice_service_name').value
         )
         self.service_timeout_sec = float(
             self.get_parameter('service_timeout_sec').value
@@ -58,12 +70,32 @@ class WeedPointerNode(Node):
         self.selection_client = self.create_client(
             SetSelection, self.selection_service_name
         )
+        self.dice_client = self.create_client(
+            SetDiceFaces, self.dice_service_name
+        )
         self._state_lock = threading.Lock()
         self._last_selection = {
             'opposite_court': False,
             'selected_area_ids': [],
             'selected_cell_ids': [],
         }
+        # Keep partial and complete dice selections on the PC-side node so
+        # refreshing the smartphone page restores them without resending.
+        self._last_dice_faces = {
+            'left_face': None,
+            'right_face': None,
+        }
+
+    def get_dice_faces_snapshot(self):
+        with self._state_lock:
+            return dict(self._last_dice_faces)
+
+    def save_dice_faces_snapshot(self, payload):
+        with self._state_lock:
+            self._last_dice_faces = {
+                'left_face': payload.left_face,
+                'right_face': payload.right_face,
+            }
 
     def get_selection_snapshot(self):
         with self._state_lock:
@@ -85,11 +117,11 @@ class WeedPointerNode(Node):
                 'selected_cell_ids': list(payload.selected_cell_ids),
             }
 
-    async def call_selection_service(self, request):
+    async def call_ros_service(self, client, request):
         """Await an rclpy service future without blocking FastAPI's event loop."""
         loop = asyncio.get_running_loop()
         result_future = loop.create_future()
-        ros_future = self.selection_client.call_async(request)
+        ros_future = client.call_async(request)
 
         def complete_from_ros(done_future):
             def resolve_result():
@@ -110,6 +142,12 @@ class WeedPointerNode(Node):
             result_future, timeout=self.service_timeout_sec
         )
 
+    async def call_selection_service(self, request):
+        return await self.call_ros_service(self.selection_client, request)
+
+    async def call_dice_faces_service(self, request):
+        return await self.call_ros_service(self.dice_client, request)
+
 
 def create_app(node: WeedPointerNode, web_directory: Path):
     app = FastAPI(
@@ -129,6 +167,8 @@ def create_app(node: WeedPointerNode, web_directory: Path):
         return {
             'ros_service_available': node.selection_client.service_is_ready(),
             'service_name': node.selection_service_name,
+            'dice_service_available': node.dice_client.service_is_ready(),
+            'dice_service_name': node.dice_service_name,
             'web_port': node.web_port,
         }
 
@@ -206,6 +246,77 @@ def create_app(node: WeedPointerNode, web_directory: Path):
                 'success': True,
                 'message': response.message or 'Selection sent to ROS 2.',
                 'selected_count': len(area_ids),
+            }
+
+    @app.get('/api/dice_faces')
+    async def get_dice_faces():
+        return node.get_dice_faces_snapshot()
+
+    @app.post('/api/dice_faces')
+    async def set_dice_faces(payload: DiceFacesPayload):
+        for side_name, face in (
+            ('left_face', payload.left_face),
+            ('right_face', payload.right_face),
+        ):
+            if face is not None and (
+                isinstance(face, bool) or not 1 <= face <= 6
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=side_name + ' must be null or an integer from 1 to 6.',
+                )
+
+        async with request_lock:
+            # Save even a partial selection on the PC. Refreshing the page
+            # restores it, but a ROS command is sent only for a complete pair.
+            node.save_dice_faces_snapshot(payload)
+
+            if payload.left_face is None or payload.right_face is None:
+                return {
+                    'success': True,
+                    'sent': False,
+                    'message': 'Dice selection saved; select both sides to send.',
+                }
+
+            if not node.dice_client.service_is_ready():
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        'ROS 2 dice service is not available: '
+                        + node.dice_service_name
+                    ),
+                )
+
+            request = SetDiceFaces.Request()
+            request.left_face = int(payload.left_face)
+            request.right_face = int(payload.right_face)
+
+            try:
+                response = await node.call_dice_faces_service(request)
+            except asyncio.TimeoutError:
+                raise HTTPException(
+                    status_code=504,
+                    detail='Timed out while waiting for the ROS 2 dice service response.',
+                )
+            except Exception as exc:
+                node.get_logger().error(
+                    'ROS 2 dice service call failed: %s' % exc
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail='ROS 2 dice service call failed: ' + str(exc),
+                )
+
+            if not response.success:
+                message = response.message or 'The ROS 2 dice service rejected the faces.'
+                raise HTTPException(status_code=409, detail=message)
+
+            return {
+                'success': True,
+                'sent': True,
+                'message': response.message or 'Dice faces sent to ROS 2.',
+                'left_face': payload.left_face,
+                'right_face': payload.right_face,
             }
 
     app.mount(

@@ -318,3 +318,111 @@ h1 {
     box-shadow: inset 0 0 0 2px #fff1c9;
   }
 }
+
+
+.dice-panel {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.dice-group {
+  min-width: 0;
+}
+
+.dice-group h2 {
+  margin: 0 0 5px;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.dice-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dice-face-button {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  aspect-ratio: 1 / 1;
+  padding: 5px;
+  border: 2px solid #647381;
+  border-radius: 8px;
+  background: #263543;
+  color: #f5f7f9;
+  touch-action: manipulation;
+}
+
+.dice-face-button.selected {
+  border-color: #fff1c9;
+  background: #f0b94e;
+  box-shadow: inset 0 0 0 2px #fff1c9;
+}
+
+.dice-pips {
+  width: min(100%, 34px);
+  aspect-ratio: 1 / 1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  align-items: center;
+  justify-items: center;
+}
+
+.dice-pip {
+  width: 65%;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background: #f5f7f9;
+}
+
+.dice-face-button.selected .dice-pip {
+  background: #263543;
+}
+
+.dice-send-status {
+  grid-column: 1 / -1;
+  min-height: 1.2em;
+  margin: 0;
+  color: #b7c3ce;
+  text-align: center;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+
+.dice-send-status.success {
+  color: #9be0ad;
+}
+
+.dice-send-status.error {
+  color: #ff9b9b;
+}
+
+.dice-face-button:focus-visible {
+  outline: 3px solid #7bc7ff;
+  outline-offset: -3px;
+}
+
+@media (min-width: 700px) {
+  .dice-panel {
+    gap: 20px;
+    padding: 0 24px;
+  }
+
+  .dice-buttons {
+    gap: 8px;
+  }
+
+  .dice-face-button {
+    max-height: 76px;
+  }
+
+  .dice-pips {
+    width: 40px;
+  }
+}

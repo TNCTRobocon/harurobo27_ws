@@ -3,7 +3,7 @@
 
 import rclpy
 from rclpy.node import Node
-from weed_pointer.srv import SetSelection
+from weed_pointer.srv import SetDiceFaces, SetSelection
 
 
 class SelectionReceiverExample(Node):
@@ -14,9 +14,27 @@ class SelectionReceiverExample(Node):
             '/weed_pointer/set_selection',
             self.handle_selection,
         )
-        self.get_logger().info(
-            'Example selection receiver ready: /weed_pointer/set_selection'
+        self.dice_service = self.create_service(
+            SetDiceFaces,
+            '/weed_pointer/set_dice_faces',
+            self.handle_dice_faces,
         )
+        self.get_logger().info(
+            'Example receivers ready: /weed_pointer/set_selection and '
+            '/weed_pointer/set_dice_faces'
+        )
+
+    def handle_dice_faces(self, request, response):
+        self.get_logger().info(
+            'Dice faces received: left=%d, right=%d'
+            % (request.left_face, request.right_face)
+        )
+        response.success = True
+        response.message = (
+            'Example receiver accepted left=%d, right=%d.'
+            % (request.left_face, request.right_face)
+        )
+        return response
 
     def handle_selection(self, request, response):
         pairs = list(zip(

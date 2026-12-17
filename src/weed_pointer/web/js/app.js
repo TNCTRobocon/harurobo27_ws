@@ -5,6 +5,10 @@ const state = {
   // Keys are canonical physical coordinates: "area_id:cell_id".
   // cell_id is row-major in a 3-row x 5-column grid (0..14).
   selected: new Set(),
+  diceFaces: {
+    left_face: null,
+    right_face: null,
+  },
 };
 
 const upperHalf = document.getElementById('upper-half');
@@ -13,13 +17,77 @@ const oppositeButton = document.getElementById('opposite-button');
 const connectionStatus = document.getElementById('connection-status');
 const selectionCount = document.getElementById('selection-count');
 const sendStatus = document.getElementById('send-status');
+const leftDiceButtons = document.getElementById('left-dice-buttons');
+const rightDiceButtons = document.getElementById('right-dice-buttons');
+const diceSendStatus = document.getElementById('dice-send-status');
 
 let sendQueue = Promise.resolve();
+let diceSendQueue = Promise.resolve();
 
 const NORMAL_UPPER = [12, 11, 10, 9, 8, 7];
 const NORMAL_LOWER = [6, 5, 4, 3, 2, 1];
 const GRID_ROWS = 3;
 const GRID_COLUMNS = 5;
+const DIE_PIP_POSITIONS = {
+  1: [[2, 2]],
+  2: [[1, 3], [3, 1]],
+  3: [[1, 3], [2, 2], [3, 1]],
+  4: [[1, 1], [1, 3], [3, 1], [3, 3]],
+  5: [[1, 1], [1, 3], [2, 2], [3, 1], [3, 3]],
+  6: [[1, 1], [2, 1], [3, 1], [1, 3], [2, 3], [3, 3]],
+};
+
+function makeDiceButton(side, face) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'dice-face-button';
+  button.setAttribute(
+    'aria-label',
+    (side === 'left_face' ? '左面 ' : '右面 ') + face
+  );
+
+  const pips = document.createElement('span');
+  pips.className = 'dice-pips';
+  pips.setAttribute('aria-hidden', 'true');
+
+  DIE_PIP_POSITIONS[face].forEach(function (position) {
+    const pip = document.createElement('span');
+    pip.className = 'dice-pip';
+    pip.style.gridRow = String(position[0]);
+    pip.style.gridColumn = String(position[1]);
+    pips.appendChild(pip);
+  });
+
+  button.appendChild(pips);
+  button.addEventListener('click', function () {
+    // Selecting the already-selected face is deliberately a no-op.
+    if (state.diceFaces[side] === face) {
+      return;
+    }
+
+    state.diceFaces[side] = face;
+    renderDiceFaces();
+    enqueueDiceFacesSave();
+  });
+
+  return button;
+}
+
+function renderDiceGroup(container, side) {
+  container.replaceChildren();
+  for (let face = 1; face <= 6; face += 1) {
+    const button = makeDiceButton(side, face);
+    const selected = state.diceFaces[side] === face;
+    button.classList.toggle('selected', selected);
+    button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    container.appendChild(button);
+  }
+}
+
+function renderDiceFaces() {
+  renderDiceGroup(leftDiceButtons, 'left_face');
+  renderDiceGroup(rightDiceButtons, 'right_face');
+}
 
 function mirroredAreaId(areaId) {
   return areaId <= 6 ? areaId + 6 : areaId - 6;
@@ -196,6 +264,80 @@ async function sendSelection(snapshot) {
   }
 }
 
+function enqueueDiceFacesSave() {
+  const snapshot = {
+    left_face: state.diceFaces.left_face,
+    right_face: state.diceFaces.right_face,
+  };
+
+  diceSendQueue = diceSendQueue
+    .catch(function () { /* Keep later dice selections sendable after failure. */ })
+    .then(function () { return saveDiceFaces(snapshot); });
+}
+
+async function saveDiceFaces(snapshot) {
+  diceSendStatus.className = 'dice-send-status';
+  diceSendStatus.textContent = '選択状態をPCに保存中...';
+
+  try {
+    const response = await fetch('/api/dice_faces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snapshot),
+    });
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.detail || 'サイコロの選択保存・送信に失敗しました。');
+    }
+
+    if (result.sent) {
+      diceSendStatus.className = 'dice-send-status success';
+      diceSendStatus.textContent =
+        '送信済み（左面: ' + snapshot.left_face +
+        '、右面: ' + snapshot.right_face + '）';
+    } else {
+      diceSendStatus.className = 'dice-send-status';
+      diceSendStatus.textContent =
+        'PCに保存済み。もう一方の面を選択してください。';
+    }
+  } catch (error) {
+    diceSendStatus.className = 'dice-send-status error';
+    diceSendStatus.textContent = 'サイコロ送信失敗: ' + error.message;
+  }
+}
+
+async function restoreDiceFaces() {
+  try {
+    const response = await fetch('/api/dice_faces', { cache: 'no-store' });
+    if (!response.ok) {
+      throw new Error('dice faces API error');
+    }
+    const saved = await response.json();
+
+    ['left_face', 'right_face'].forEach(function (side) {
+      const face = saved[side];
+      state.diceFaces[side] =
+        Number.isInteger(face) && face >= 1 && face <= 6 ? face : null;
+    });
+
+    renderDiceFaces();
+    if (state.diceFaces.left_face !== null &&
+        state.diceFaces.right_face !== null) {
+      diceSendStatus.textContent =
+        '保存済み（左面: ' + state.diceFaces.left_face +
+        '、右面: ' + state.diceFaces.right_face + '）';
+    } else if (state.diceFaces.left_face !== null ||
+               state.diceFaces.right_face !== null) {
+      diceSendStatus.textContent = '保存済み。もう一方の面を選択してください。';
+    }
+  } catch (error) {
+    diceSendStatus.className = 'dice-send-status error';
+    diceSendStatus.textContent =
+      'サイコロの選択状態を取得できませんでした: ' + error.message;
+  }
+}
+
 async function refreshConnectionStatus() {
   try {
     const response = await fetch('/api/status', { cache: 'no-store' });
@@ -204,11 +346,10 @@ async function refreshConnectionStatus() {
     }
     const status = await response.json();
 
-    if (status.ros_service_available) {
-      connectionStatus.textContent = 'ROS 2 Service接続中: ' + status.service_name;
-    } else {
-      connectionStatus.textContent = 'ROS 2 Service待機中: ' + status.service_name;
-    }
+    const courtState = status.ros_service_available ? '接続中' : '待機中';
+    const diceState = status.dice_service_available ? '接続中' : '待機中';
+    connectionStatus.textContent =
+      'マス: ' + courtState + ' / サイコロ: ' + diceState;
   } catch (error) {
     connectionStatus.textContent = 'PCとの通信が切断されています';
   }
@@ -246,7 +387,8 @@ oppositeButton.addEventListener('click', function () {
 });
 
 render();
-restoreSelection().then(function () {
+renderDiceFaces();
+Promise.all([restoreSelection(), restoreDiceFaces()]).then(function () {
   refreshConnectionStatus();
 });
 window.setInterval(refreshConnectionStatus, 2000);

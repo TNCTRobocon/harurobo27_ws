@@ -110,6 +110,33 @@ cell IDs are 0..14.
 The service receiver should replace its previous selection state with each
 request. A failed/missing service is shown in the web GUI.
 
+## Dice face selection
+
+The controls below the court grid select one face for each side (left and
+right). Each side allows exactly one selected face from 1 to 6. Selecting the
+currently selected face does nothing; selecting another face replaces the
+previous selection for that side.
+
+Partial selections are saved in the PC-side ROS node and restored when the
+smartphone page is reloaded. The dice service is called only when both sides
+are selected. After that, changing either side sends the new pair. The
+opposite-court setting does not affect dice faces.
+
+The dice service interface is:
+
+    weed_pointer/srv/SetDiceFaces
+
+    uint8 left_face
+    uint8 right_face
+    ---
+    bool success
+    string message
+
+The default service name is /weed_pointer/set_dice_faces; it can be changed
+with the dice_service_name launch argument. The receiver gets both values
+in the range 1..6 in a single request. Restoring a saved pair after a page
+reload does not automatically resend the service request.
+
 ### Local service test receiver
 
 For an end-to-end ROS 2 service test, run this in a second sourced terminal:

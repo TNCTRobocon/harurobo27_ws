@@ -6,7 +6,7 @@ shoot_belt_sequence:
 
     # 通常の射出シーケンスで使用する最終電流指令値 [A]。
     # min_shoot_current_a ～ max_shoot_current_a の範囲外ではシーケンスを受け付けない。
-    shoot_current_a: 40.0
+    shoot_current_a: 60.0
 
     # 射出アクションの電流指令にランプ制御を適用するか。
     # true: 初期電流から設定した変化率で増加。false: モード切替確認後に最終電流を直接指令。
@@ -199,7 +199,7 @@ shoot_belt_sequence:
 
     # true: 0.5 A刻み（例: 10.0, 10.5, 11.0 A）の指示電流だけを校正に使用する。
     # 判定許容誤差は1.0e-6 A。falseの場合は従来どおり全指示電流を使用する。
-    distance_model_half_amp_filter_enabled: false
+    distance_model_half_amp_filter_enabled: true
 
     manual_fixed_bucket_current_a: 15.0 # 使用しない
 
@@ -217,14 +217,14 @@ shoot_belt_sequence:
     manual_move_current_a: 25.0
 
     # GUIのUP/DOWN操作1回あたりの電流変更量 [A]。
-    manual_current_step_a: 0.1
+    manual_current_step_a: 0.5
 
     # 手動電流操作で許可する指令値の下限 [A]。
     manual_min_current_a: 3.0
 
     # 手動電流操作で許可する指令値の上限 [A]。
     # max_shoot_current_a 以下で、実機の安全な範囲に設定する。
-    manual_max_current_a: 40.0
+    manual_max_current_a: 50.0
 
 shoot_belt_joy_test:
   ros__parameters:
