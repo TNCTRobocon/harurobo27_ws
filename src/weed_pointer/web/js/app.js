@@ -60,8 +60,12 @@ function makeDiceButton(side, face) {
 
   button.appendChild(pips);
   button.addEventListener('click', function () {
-    // Selecting the already-selected face is deliberately a no-op.
+    // Re-selecting the current face resends the complete pair when available.
     if (state.diceFaces[side] === face) {
+      if (state.diceFaces.left_face !== null &&
+          state.diceFaces.right_face !== null) {
+        enqueueDiceFacesSave();
+      }
       return;
     }
 
