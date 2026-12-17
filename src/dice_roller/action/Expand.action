@@ -1,0 +1,8 @@
+# Goal: no arguments
+---
+bool success
+string message
+---
+uint8 phase
+float32 progress
+string detail

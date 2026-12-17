@@ -1,0 +1,46 @@
+dice_roller_node:
+  ros__parameters:
+    # ros2_socketcan topics.
+    can_rx_topic: /can_rx
+    can_tx_topic: /can_tx
+
+    # Face pair is received from weed_pointer/srv/SetDiceFaces.
+    dice_faces_service_name: /weed_pointer/set_dice_faces
+
+    # Actions.
+    expand_action_name: /dice_roller/expand
+    execute_action_name: /dice_roller/execute
+
+    # External mechanism services. The test receiver provides these by default
+    # only when explicitly launched; replace the server implementation later.
+    start_service_name: /dice_roller/start
+    end_service_name: /dice_roller/end
+
+    # State-machine and CAN command timing.
+    control_period_ms: 10
+    can_command_period_ms: 50
+
+    # Feedback validity and completion conditions.
+    feedback_timeout_sec: 1.0
+    feedback_stable_time_sec: 0.10
+    rotation_tolerance_deg: 2.0
+    lift_position_tolerance_mm: 3.0
+
+    # Per-actuator action timeouts.
+    rotation_timeout_sec: 10.0
+    lift_timeout_sec: 10.0
+    gripper_timeout_sec: 5.0
+
+    # Maximum wait for external start/end service availability and responses.
+    service_call_timeout_sec: 3.0
+
+    # Relative targets. These values are added to the startup feedback origin.
+    expand_angle_deg: 0.0
+    expand_lift_position_mm: 0.0
+    execute_lift_position_mm: 100.0
+    front_lift_position_mm: 250.0
+
+dice_roller_test_service_receiver:
+  ros__parameters:
+    start_service_name: /dice_roller/start
+    end_service_name: /dice_roller/end

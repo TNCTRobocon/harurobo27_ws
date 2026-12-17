@@ -1,0 +1,8 @@
+# Goal: no arguments; face pair is supplied by weed_pointer/srv/SetDiceFaces.
+---
+bool success
+string message
+---
+uint8 phase
+float32 progress
+string detail
