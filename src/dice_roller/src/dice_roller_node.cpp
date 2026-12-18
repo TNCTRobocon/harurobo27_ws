@@ -66,6 +66,7 @@ public:
     expand_lift_position_mm_ = declare_parameter<double>("expand_lift_position_mm", 0.0);
     execute_lift_position_mm_ = declare_parameter<double>("execute_lift_position_mm", 100.0);
     front_lift_position_mm_ = declare_parameter<double>("front_lift_position_mm", 250.0);
+    back_lift_position_mm_ = declare_parameter<double>("back_lift_position_mm", 10.0);
 
     validate_parameters();
 
@@ -136,7 +137,8 @@ private:
     BACK_START_SERVICE = 7U,
     BACK_OPEN_GRIPPER = 8U,
     BACK_END_SERVICE = 9U,
-    CLEANUP_END_SERVICE = 10U
+    CLEANUP_END_SERVICE = 10U,
+    BACK_LIFT_10 = 11U
   };
 
   enum class Actuator
@@ -204,9 +206,9 @@ private:
     {
       throw std::invalid_argument("Tolerances and feedback_stable_time_sec must be >= 0");
     }
-    const std::array<double, 4> targets{
+    const std::array<double, 5> targets{
       expand_angle_deg_, expand_lift_position_mm_,
-      execute_lift_position_mm_, front_lift_position_mm_};
+      execute_lift_position_mm_, front_lift_position_mm_, back_lift_position_mm_};
     if (!std::all_of(targets.begin(), targets.end(), [](const double value) {
         return std::isfinite(value);
       }))
@@ -732,6 +734,7 @@ private:
       case Phase::EXEC_ROTATE:
       case Phase::FRONT_LIFT_250:
       case Phase::FRONT_OPEN_GRIPPER:
+      case Phase::BACK_LIFT_10:
       case Phase::BACK_OPEN_GRIPPER:
         tick_execute_tracker(now);
         break;
@@ -821,6 +824,13 @@ private:
         finish_success("Execute completed: front-side operation confirmed");
         break;
 
+      case Phase::BACK_LIFT_10:
+        phase_ = Phase::BACK_START_SERVICE;
+        phase_started_at_ = Clock::now();
+        phase_detail_ = "Waiting for the external start service after back lift reached target";
+        RCLCPP_INFO(get_logger(), "Back lift target reached; requesting start service");
+        break;
+
       case Phase::BACK_OPEN_GRIPPER:
         begin_end_service();
         phase_ = Phase::BACK_END_SERVICE;
@@ -853,10 +863,13 @@ private:
         break;
 
       case dice_roller::ExtraOperation::BACK:
-        phase_ = Phase::BACK_START_SERVICE;
-        phase_started_at_ = Clock::now();
-        phase_detail_ = "Waiting for the external start service";
-        RCLCPP_INFO(get_logger(), "Back-side sequence: requesting start service");
+        start_current_tracker(
+          Phase::BACK_LIFT_10, Actuator::LIFT,
+          startup_lift_mm_ + static_cast<float>(back_lift_position_mm_),
+          lift_timeout_sec_, "Moving lift to startup position + back_lift_position_mm");
+        RCLCPP_INFO(
+          get_logger(), "Back-side sequence: moving lift to startup position + %.3f mm",
+          back_lift_position_mm_);
         break;
     }
   }
@@ -1136,6 +1149,7 @@ private:
       case Phase::EXEC_ROTATE: return "rotate";
       case Phase::FRONT_LIFT_250: return "front_lift";
       case Phase::FRONT_OPEN_GRIPPER: return "front_open_gripper";
+      case Phase::BACK_LIFT_10: return "back_lift";
       case Phase::BACK_START_SERVICE: return "back_start_service";
       case Phase::BACK_OPEN_GRIPPER: return "back_open_gripper";
       case Phase::BACK_END_SERVICE: return "back_end_service";
@@ -1161,6 +1175,7 @@ private:
       case Phase::EXEC_CLOSE_GRIPPER: return 0.10F;
       case Phase::EXEC_LIFT_100: return 0.25F;
       case Phase::EXEC_ROTATE: return 0.45F;
+      case Phase::BACK_LIFT_10: return 0.55F;
       case Phase::BACK_START_SERVICE: return 0.65F;
       case Phase::BACK_OPEN_GRIPPER: return 0.75F;
       case Phase::BACK_END_SERVICE: return 0.90F;
@@ -1216,6 +1231,7 @@ private:
   double expand_lift_position_mm_{0.0};
   double execute_lift_position_mm_{100.0};
   double front_lift_position_mm_{250.0};
+  double back_lift_position_mm_{10.0};
 
   FloatFeedback rotation_feedback_;
   FloatFeedback lift_feedback_;

@@ -33,11 +33,18 @@ The controller calls two `std_srvs/srv/Trigger` services:
 - `/dice_roller/start`
 - `/dice_roller/end`
 
-For a BACK plan, START is called before opening the gripper and END is called
-after the gripper-open feedback is confirmed. If cancellation, timeout, or
-feedback abnormality occurs after a START request has been sent, the controller
-waits for the START response (bounded by `service_call_timeout_sec`) and then
-attempts END before returning the terminal action result.
+For a BACK plan, the controller performs the following sequence:
+
+1. Move the lift to startup lift position + `back_lift_position_mm` (default
+   10 mm), waiting for stable position feedback.
+2. Call START and wait for a successful service response.
+3. Open the gripper and wait for the open-state feedback.
+4. Call END and wait for a successful service response.
+
+If cancellation, timeout, or feedback abnormality occurs after a START request
+has been sent, the controller waits for the START response (bounded by
+`service_call_timeout_sec`) and then attempts END before returning the terminal
+action result.
 
 The included `dice_roller_test_service_receiver` is a mock server. START sets
 its logged state to RUNNING; END sets it to STOPPED. Both services are
@@ -70,6 +77,8 @@ values:
 - Expand: origin + configured expand offsets (default 0 degrees and 0 mm).
 - Execute lift: startup lift + 100 mm.
 - Front operation lift: startup lift + 250 mm.
+- Back operation lift: startup lift + configured `back_lift_position_mm`
+  (default 10 mm).
 - Rotation: startup angle + the selected table's angle delta.
 
 The controller assumes the STM32 command and feedback use the same unwrapped

@@ -39,6 +39,8 @@ dice_roller_node:
     expand_lift_position_mm: 0.0
     execute_lift_position_mm: 100.0
     front_lift_position_mm: 250.0
+    # Back-side operation lift target, relative to the node-startup position.
+    back_lift_position_mm: 10.0
 
 dice_roller_test_service_receiver:
   ros__parameters:
