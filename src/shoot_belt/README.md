@@ -113,6 +113,7 @@ ros2 run joy joy_node
 | 0x210 | 受信 | モーター速度 [rad/s] | 4 bytes, float32 little-endian (要・基板仕様照合) |
 | 0x220 | 受信 | 現在位置 mm (符号付き、直近の原点リセット基準) | 4 bytes, float32 little-endian |
 | 0x230 | 受信 | 現在の制御モード | 1 byte |
+| 0x231 | 受信 | モーター電流 [A] (符号付き) | 4 bytes, float32 little-endian |
 
 ## 原点初期化と通常シーケンス
 
@@ -130,11 +131,11 @@ n * origin_return_interval_mm ～ n * origin_return_interval_mm + max_accelerati
 
 現在位置が窓の中ならその窓を選び、窓の間にいる場合は現在位置より先にある次の窓を選びます。origin_return_velocity_ramp_enabled が true の場合、正方向をプラスとして速度モード1で origin_return_initial_velocity_rad_s から開始し、origin_return_velocity_ramp_rate_rad_s2 [rad/s^2] の傾きで +origin_return_velocity_rad_s まで増速します。窓に到達した時点では、現在の速度指令値から同じ傾きで負方向へ反転し、0 rad/sを経由して -origin_return_velocity_rad_s まで変化します。既に窓内にいる場合は負方向の初期速度から開始します。false の場合は、従来どおり最初から正負それぞれの最終速度を指令し、反転も即時に行います。正方向の移動中に窓全体を通過した場合は、その位置から次の窓を選び直します。ランプを有効にするときだけ origin_return_initial_velocity_rad_s は最終速度以下、origin_return_velocity_ramp_rate_rad_s2 は正の値にしてください。
 
-逆方向へ移動したことを位置フィードバックで確認した後、直近 origin_return_position_stable_time_sec 秒間の位置サンプルの最大値と最小値の差が origin_return_position_tolerance_mm 以下になった場合に停止と判定します。現在のYAML設定例は最終角速度30 rad/s、速度ランプOFF、安定時間0.1 s、位置変動許容値5 mmです。速度ランプをONにする場合は、初期角速度と角加速度指令も設定します。逆方向への実移動確認には origin_reverse_motion_threshold_mm を使用します。
+逆方向へ実移動したことを位置フィードバックで確認した後、origin_return_detection_method で選択した方式により原点到達を判定します。position の場合は、直近 origin_return_position_stable_time_sec 秒間の位置サンプルの最大値と最小値の差が origin_return_position_tolerance_mm 以下になった時点で停止と判定します。current の場合は、CAN ID 0x231 の電流フィードバックの絶対値が origin_return_current_threshold_a 以上で origin_return_current_stable_time_sec 秒間連続した時点で停止と判定します。current方式では current_feedback_timeout_sec を超えて電流フィードバックが途絶えた場合も異常終了します。初期設定は判定方式position、電流しきい値7.0 A、電流継続時間0.1 sです。逆方向への実移動確認には origin_reverse_motion_threshold_mm を使用します。
 
 停止判定後は速度指令0 rad/sを送り、ブレーキモード3に切り替えます。CAN ID 0x210の速度フィードバックで停止を確認した後、CAN ID 0x140へ1を送信して原点をリセットします。リセット指令後はブレーキモード3を維持したまま、リセット後に受信した位置フィードバックが0 mm付近で安定することを確認します。確認後は位置目標指令を送らず、電流指令0 A・ブレーキモード3を再送して完了します。Action正常終了時も手動RESET時も、この原点リセット処理を実施します。
 
-正方向で窓へ到達するまでのタイムアウトは origin_approach_timeout_sec、逆方向で位置が安定するまでのタイムアウトは origin_return_timeout_sec、原点リセット後の0 mm確認は origin_reset_timeout_sec で管理します。ブレーキ確認には従来の brake_timeout_sec と velocity_feedback_timeout_sec も適用します。いずれかのタイムアウト、停止要求、非常停止、Action cancel、フィードバック異常が発生した場合は原点復帰を中止し、ブレーキモード3と電流指令0 Aを指令します。異常後は手動RESETが成功するまでActionを受け付けません。
+正方向で窓へ到達するまでのタイムアウトは origin_approach_timeout_sec、逆方向で選択した原点到達判定が成立するまでのタイムアウトは origin_return_timeout_sec、原点リセット後の0 mm確認は origin_reset_timeout_sec で管理します。ブレーキ確認には従来の brake_timeout_sec と velocity_feedback_timeout_sec も適用します。いずれかのタイムアウト、停止要求、非常停止、Action cancel、フィードバック異常が発生した場合は原点復帰を中止し、ブレーキモード3と電流指令0 Aを指令します。異常後は手動RESETが成功するまでActionを受け付けません。
 
 電流ランプと、origin_return_velocity_ramp_enabled=true の場合の速度ランプは steady_clock による実経過時間から各周期の指令値を計算するため、制御周期に多少の揺らぎがあっても設定した増加率を基準に変化します。速度ランプのON/OFFは電流ランプに影響しません。停止・CANCEL・STOP・非常停止・異常時の0指令とブレーキ指令にはランプを適用せず、従来どおり即時送信します。
 

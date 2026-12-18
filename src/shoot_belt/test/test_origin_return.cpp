@@ -111,3 +111,49 @@ TEST(OriginReturnStability, ExcludesMotionBeforeStablePeriod)
   ASSERT_GE(samples.size(), 2U);
   EXPECT_GE(samples.front().first, start + std::chrono::milliseconds(100));
 }
+
+TEST(OriginReturnCurrentDetection, DetectsPositiveAndNegativeCurrent)
+{
+  using Clock = std::chrono::steady_clock;
+  shoot_belt::CurrentThresholdDetector<Clock::time_point, Clock::duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.update(start, 7.0, 7.0, std::chrono::milliseconds(100)));
+  EXPECT_FALSE(detector.update(
+      start + std::chrono::milliseconds(50), -8.0, 7.0,
+      std::chrono::milliseconds(100)));
+  EXPECT_TRUE(detector.update(
+      start + std::chrono::milliseconds(100), 9.0, 7.0,
+      std::chrono::milliseconds(100)));
+}
+
+TEST(OriginReturnCurrentDetection, ResetsWhenCurrentDropsBelowThreshold)
+{
+  using Clock = std::chrono::steady_clock;
+  shoot_belt::CurrentThresholdDetector<Clock::time_point, Clock::duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.update(start, 8.0, 7.0, std::chrono::milliseconds(100)));
+  EXPECT_FALSE(detector.update(
+      start + std::chrono::milliseconds(50), 6.9, 7.0,
+      std::chrono::milliseconds(100)));
+  EXPECT_FALSE(detector.update(
+      start + std::chrono::milliseconds(100), -8.0, 7.0,
+      std::chrono::milliseconds(100)));
+  EXPECT_TRUE(detector.update(
+      start + std::chrono::milliseconds(200), -7.5, 7.0,
+      std::chrono::milliseconds(100)));
+}
+
+TEST(OriginReturnCurrentDetection, DoesNotCountDuplicateSamples)
+{
+  using Clock = std::chrono::steady_clock;
+  shoot_belt::CurrentThresholdDetector<Clock::time_point, Clock::duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.update(start, 8.0, 7.0, std::chrono::milliseconds(100)));
+  EXPECT_FALSE(detector.update(start, 8.0, 7.0, std::chrono::milliseconds(100)));
+  EXPECT_TRUE(detector.update(
+      start + std::chrono::milliseconds(100), 8.0, 7.0,
+      std::chrono::milliseconds(100)));
+}

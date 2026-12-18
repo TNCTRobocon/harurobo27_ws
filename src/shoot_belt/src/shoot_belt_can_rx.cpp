@@ -25,12 +25,15 @@ public:
       "mode_topic", "/shoot_belt/feedback/control_mode");
     velocity_topic_ = declare_parameter<std::string>(
       "velocity_topic", "/shoot_belt/feedback/velocity");
+    current_topic_ = declare_parameter<std::string>(
+      "current_topic", "/shoot_belt/feedback/current");
     fault_topic_ = declare_parameter<std::string>(
       "fault_topic", "/shoot_belt/feedback/fault");
 
     position_pub_ = create_publisher<std_msgs::msg::Float32>(position_topic_, 100);
     mode_pub_ = create_publisher<std_msgs::msg::UInt8>(mode_topic_, 100);
     velocity_pub_ = create_publisher<std_msgs::msg::Float32>(velocity_topic_, 100);
+    current_pub_ = create_publisher<std_msgs::msg::Float32>(current_topic_, 100);
     fault_pub_ = create_publisher<std_msgs::msg::String>(fault_topic_, 10);
     can_rx_sub_ = create_subscription<can_msgs::msg::Frame>(
       can_rx_topic_, rclcpp::QoS(200),
@@ -38,9 +41,10 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "CAN RX ready: %s -> position=%s, mode=%s, velocity=%s, fault=%s",
+      "CAN RX ready: %s -> position=%s, mode=%s, velocity=%s, current=%s, fault=%s",
       can_rx_topic_.c_str(), position_topic_.c_str(),
-      mode_topic_.c_str(), velocity_topic_.c_str(), fault_topic_.c_str());
+      mode_topic_.c_str(), velocity_topic_.c_str(), current_topic_.c_str(),
+      fault_topic_.c_str());
   }
 
 private:
@@ -111,6 +115,24 @@ private:
       return;
     }
 
+    if (frame->id == 0x231U) {
+      if (frame->dlc != 4U) {
+        publishFault("CAN RX: ID 0x231 current feedback must have DLC=4");
+        return;
+      }
+      // Current feedback is float32 little-endian [A].
+      const float current_a = decodeFloat32LE(frame->data);
+      if (!std::isfinite(current_a)) {
+        publishFault("CAN RX: ID 0x231 current feedback is non-finite");
+        return;
+      }
+
+      std_msgs::msg::Float32 msg;
+      msg.data = current_a;
+      current_pub_->publish(msg);
+      return;
+    }
+
     if (frame->id == 0x230U) {
       if (frame->dlc != 1U || frame->data[0] > 3U) {
         publishFault("CAN RX: ID 0x230 mode feedback must have DLC=1 and mode in [0,3]");
@@ -127,11 +149,13 @@ private:
   std::string position_topic_;
   std::string mode_topic_;
   std::string velocity_topic_;
+  std::string current_topic_;
   std::string fault_topic_;
   rclcpp::Subscription<can_msgs::msg::Frame>::SharedPtr can_rx_sub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr position_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr mode_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr velocity_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr current_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr fault_pub_;
 };
 

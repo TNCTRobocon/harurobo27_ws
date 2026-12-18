@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "shoot_belt/msg/shoot_belt_command.hpp"
 #include "shoot_belt/command_ramp.hpp"
@@ -88,6 +89,14 @@ public:
       declare_parameter<double>("origin_return_position_stable_time_sec", 0.1);
     origin_return_position_tolerance_mm_ =
       declare_parameter<double>("origin_return_position_tolerance_mm", 3.0);
+    origin_return_detection_method_ =
+      declare_parameter<std::string>("origin_return_detection_method", "position");
+    origin_return_current_threshold_a_ =
+      declare_parameter<double>("origin_return_current_threshold_a", 7.0);
+    origin_return_current_stable_time_sec_ =
+      declare_parameter<double>("origin_return_current_stable_time_sec", 0.1);
+    current_feedback_timeout_sec_ =
+      declare_parameter<double>("current_feedback_timeout_sec", 3.0);
     origin_reverse_motion_threshold_mm_ =
       declare_parameter<double>("origin_reverse_motion_threshold_mm", 0.1);
     origin_approach_timeout_sec_ =
@@ -104,6 +113,8 @@ public:
       "feedback_position_topic", "/shoot_belt/feedback/position");
     feedback_velocity_topic_ = declare_parameter<std::string>(
       "feedback_velocity_topic", "/shoot_belt/feedback/velocity");
+    feedback_current_topic_ = declare_parameter<std::string>(
+      "feedback_current_topic", "/shoot_belt/feedback/current");
     feedback_mode_topic_ = declare_parameter<std::string>(
       "feedback_mode_topic", "/shoot_belt/feedback/control_mode");
     feedback_fault_topic_ = declare_parameter<std::string>(
@@ -199,6 +210,10 @@ public:
     velocity_sub_ = create_subscription<std_msgs::msg::Float32>(
       feedback_velocity_topic_, rclcpp::QoS(100),
       std::bind(&ShootBeltController::onVelocityFeedback, this, std::placeholders::_1),
+      feedback_options);
+    current_sub_ = create_subscription<std_msgs::msg::Float32>(
+      feedback_current_topic_, rclcpp::QoS(100),
+      std::bind(&ShootBeltController::onCurrentFeedback, this, std::placeholders::_1),
       feedback_options);
     mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
       feedback_mode_topic_, rclcpp::QoS(100),
@@ -554,6 +569,20 @@ private:
     {
       throw std::invalid_argument(
         "Origin-return velocity and position-stability parameters are invalid");
+    }
+    if ((origin_return_detection_method_ != "position" &&
+      origin_return_detection_method_ != "current") ||
+      !finite(origin_return_current_threshold_a_) ||
+      origin_return_current_threshold_a_ <= 0.0 ||
+      !finite(origin_return_current_stable_time_sec_) ||
+      origin_return_current_stable_time_sec_ <= 0.0 ||
+      !finite(current_feedback_timeout_sec_) ||
+      current_feedback_timeout_sec_ <= origin_return_current_stable_time_sec_)
+    {
+      throw std::invalid_argument(
+        "Invalid origin-return detection settings: method must be position/current, "
+        "current threshold and stable time must be positive, and current feedback "
+        "timeout must exceed the stable time");
     }
     if (!finite(manual_fixed_bucket_current_a_) ||
       !finite(manual_bucket_1_current_a_) || !finite(manual_bucket_2_current_a_) ||
@@ -1207,6 +1236,27 @@ private:
     feedback_.velocity_time = Clock::now();
   }
 
+  void onCurrentFeedback(const std_msgs::msg::Float32::SharedPtr msg)
+  {
+    if (!std::isfinite(msg->data)) {
+      markFeedbackFault("Decoded current feedback is non-finite");
+      return;
+    }
+    std::lock_guard<std::mutex> lock(feedback_mutex_);
+    const auto sample_time = Clock::now();
+    current_feedback_samples_.emplace_back(
+      sample_time, static_cast<double>(msg->data));
+
+    // Retain enough history to detect missing updates and evaluate every
+    // sample during the configured continuous-threshold interval.
+    const auto retention = std::chrono::duration<double>(current_feedback_timeout_sec_);
+    while (current_feedback_samples_.size() > 1U &&
+      (sample_time - current_feedback_samples_.front().first) > retention)
+    {
+      current_feedback_samples_.pop_front();
+    }
+  }
+
   void onModeFeedback(const std_msgs::msg::UInt8::SharedPtr msg)
   {
     if (msg->data > 3U) {
@@ -1230,6 +1280,22 @@ private:
   {
     std::lock_guard<std::mutex> lock(feedback_mutex_);
     return feedback_;
+  }
+
+  std::vector<std::pair<TimePoint, double>> getCurrentFeedbackSamplesAfter(
+    const TimePoint & after)
+  {
+    std::vector<std::pair<TimePoint, double>> samples;
+    std::lock_guard<std::mutex> lock(feedback_mutex_);
+    while (!current_feedback_samples_.empty() &&
+      current_feedback_samples_.front().first <= after)
+    {
+      current_feedback_samples_.pop_front();
+    }
+    for (const auto & sample : current_feedback_samples_) {
+      samples.push_back(sample);
+    }
+    return samples;
   }
 
   bool feedbackIsFresh(const FeedbackSnapshot & f) const
@@ -1869,11 +1935,19 @@ private:
 
     const auto return_deadline = Clock::now() +
       std::chrono::duration<double>(origin_return_timeout_sec_);
-    const auto stable_duration =
+    const auto position_stable_duration =
       std::chrono::duration<double>(origin_return_position_stable_time_sec_);
+    const auto current_stable_duration =
+      std::chrono::duration<double>(origin_return_current_stable_time_sec_);
+    const auto current_feedback_timeout =
+      std::chrono::duration<double>(current_feedback_timeout_sec_);
     std::deque<std::pair<TimePoint, double>> recent_positions;
+    shoot_belt::CurrentThresholdDetector<TimePoint, std::chrono::duration<double>>
+    current_threshold_detector;
     bool reverse_motion_detected = false;
-    bool position_stable = false;
+    bool origin_reached = false;
+    TimePoint current_monitor_start_time{};
+    TimePoint last_current_time{};
 
     while (rclcpp::ok() && Clock::now() < return_deadline) {
       if (!checkOriginReturnSafety(goal_handle, reason)) {
@@ -1890,7 +1964,8 @@ private:
         return false;
       }
 
-      if (feedback.position_time != last_position_time) {
+      const bool new_position_sample = feedback.position_time != last_position_time;
+      if (new_position_sample) {
         last_position_time = feedback.position_time;
         const double position_mm = static_cast<double>(feedback.position);
 
@@ -1898,29 +1973,80 @@ private:
           reverse_start_position_mm - origin_reverse_motion_threshold_mm_)
         {
           if (!reverse_motion_detected) {
-            // Do not let samples captured before actual reverse movement
-            // contribute to the stationary-position decision.
+            // Start either detection method only after actual reverse movement.
+            // Current samples received before this point are deliberately ignored.
             reverse_motion_detected = true;
             recent_positions.clear();
+            current_threshold_detector.reset();
+            current_monitor_start_time = Clock::now();
+            last_current_time = current_monitor_start_time;
           }
         }
+      }
 
-        if (reverse_motion_detected) {
-          recent_positions.emplace_back(feedback.position_time, position_mm);
+      if (reverse_motion_detected) {
+        if (origin_return_detection_method_ == "position") {
+          if (new_position_sample) {
+            recent_positions.emplace_back(
+              feedback.position_time, static_cast<double>(feedback.position));
 
-          double position_range_mm = std::numeric_limits<double>::infinity();
-          if (shoot_belt::hasStablePositionWindow(
-              recent_positions, feedback.position_time, stable_duration,
-              origin_return_position_tolerance_mm_, position_range_mm))
-          {
-            position_stable = true;
-            RCLCPP_INFO(
-              get_logger(),
-              "Origin return stopped: position range %.3f mm over %.3f s "
-              "(tolerance %.3f mm)",
-              position_range_mm, origin_return_position_stable_time_sec_,
-              origin_return_position_tolerance_mm_);
+            double position_range_mm = std::numeric_limits<double>::infinity();
+            if (shoot_belt::hasStablePositionWindow(
+                recent_positions, feedback.position_time, position_stable_duration,
+                origin_return_position_tolerance_mm_, position_range_mm))
+            {
+              origin_reached = true;
+              RCLCPP_INFO(
+                get_logger(),
+                "Origin return stopped by position feedback: range %.3f mm over %.3f s "
+                "(tolerance %.3f mm)",
+                position_range_mm, origin_return_position_stable_time_sec_,
+                origin_return_position_tolerance_mm_);
+              break;
+            }
+          }
+        } else {
+          const auto current_samples =
+            getCurrentFeedbackSamplesAfter(last_current_time);
+          for (const auto & sample : current_samples) {
+            if ((sample.first - last_current_time) > current_feedback_timeout) {
+              RCLCPP_ERROR(
+                get_logger(),
+                "Current feedback gap exceeded %.3f s during origin detection",
+                current_feedback_timeout_sec_);
+              reason = Interrupt::FEEDBACK_TIMEOUT;
+              return false;
+            }
+
+            last_current_time = sample.first;
+            if (current_threshold_detector.update(
+                sample.first, sample.second,
+                origin_return_current_threshold_a_, current_stable_duration))
+            {
+              origin_reached = true;
+              RCLCPP_INFO(
+                get_logger(),
+                "Origin return stopped by current feedback: current=%.3f A "
+                "(absolute=%.3f A, threshold=%.3f A, stable=%.3f s)",
+                sample.second, std::abs(sample.second),
+                origin_return_current_threshold_a_,
+                origin_return_current_stable_time_sec_);
+              break;
+            }
+          }
+
+          if (origin_reached) {
             break;
+          }
+
+          const auto now = Clock::now();
+          if ((now - last_current_time) > current_feedback_timeout) {
+            RCLCPP_ERROR(
+              get_logger(),
+              "Current feedback timed out during origin detection (age %.3f s)",
+              std::chrono::duration<double>(now - last_current_time).count());
+            reason = Interrupt::FEEDBACK_TIMEOUT;
+            return false;
           }
         }
       }
@@ -1929,15 +2055,21 @@ private:
         reason = Interrupt::INTERNAL_ERROR;
         return false;
       }
+      const std::string detection_wait_text =
+        origin_return_detection_method_ == "current" ?
+        ("waiting for |current| >= " +
+        std::to_string(origin_return_current_threshold_a_) + " A continuously for " +
+        std::to_string(origin_return_current_stable_time_sec_) + " s") :
+        "waiting for position stability";
       publishOriginReturnFeedback(
         goal_handle, static_cast<uint8_t>(phase + 1U), 0.90F,
         "Ramping reverse velocity to " + std::to_string(reverse_velocity) +
         " rad/s; commanded=" + std::to_string(commanded_velocity) +
-        " rad/s; waiting for position stability");
+        " rad/s; " + detection_wait_text);
       std::this_thread::sleep_for(control_period_);
     }
 
-    if (!position_stable) {
+    if (!origin_reached) {
       reason = rclcpp::ok() ? Interrupt::ORIGIN_RETURN_TIMEOUT : Interrupt::SHUTDOWN;
       return false;
     }
@@ -2328,13 +2460,13 @@ private:
       case Interrupt::EMERGENCY_STOP: return "Emergency-stop input asserted";
       case Interrupt::ACTION_CANCEL: return "Action cancellation requested";
       case Interrupt::FEEDBACK_MALFORMED: return "Malformed or non-finite CAN feedback";
-      case Interrupt::FEEDBACK_TIMEOUT: return "CAN position/control-mode/velocity feedback timed out";
+      case Interrupt::FEEDBACK_TIMEOUT: return "CAN position/control-mode/velocity/current feedback timed out";
       case Interrupt::MODE_TIMEOUT: return "Control-mode confirmation timed out";
       case Interrupt::MODE_MISMATCH: return "Unexpected control-mode feedback during active phase";
       case Interrupt::ACCELERATION_TIMEOUT: return "Maximum acceleration distance was not reached in time";
       case Interrupt::POSITION_RETURN_TIMEOUT: return "Position target / origin hold timed out";
       case Interrupt::ORIGIN_APPROACH_TIMEOUT: return "Positive-velocity approach did not reach an origin-return window before timeout";
-      case Interrupt::ORIGIN_RETURN_TIMEOUT: return "Reverse-velocity return did not reach the position-stability condition before timeout";
+      case Interrupt::ORIGIN_RETURN_TIMEOUT: return "Reverse-velocity return did not reach the configured origin-detection condition before timeout";
       case Interrupt::ORIGIN_RESET_TIMEOUT: return "Origin reset was not confirmed by fresh 0 mm position feedback";
       case Interrupt::BRAKE_TIMEOUT: return "Motor velocity did not reach the stop threshold before brake timeout";
       case Interrupt::SHUTDOWN: return "ROS shutdown requested";
@@ -2370,6 +2502,10 @@ private:
   double origin_return_velocity_ramp_rate_rad_s2_{30.0};
   double origin_return_position_stable_time_sec_{0.1};
   double origin_return_position_tolerance_mm_{3.0};
+  std::string origin_return_detection_method_{"position"};
+  double origin_return_current_threshold_a_{7.0};
+  double origin_return_current_stable_time_sec_{0.1};
+  double current_feedback_timeout_sec_{3.0};
   double origin_reverse_motion_threshold_mm_{0.1};
   double origin_approach_timeout_sec_{15.0};
   double origin_return_timeout_sec_{15.0};
@@ -2402,6 +2538,7 @@ private:
   std::string command_topic_;
   std::string feedback_position_topic_;
   std::string feedback_velocity_topic_;
+  std::string feedback_current_topic_;
   std::string feedback_mode_topic_;
   std::string feedback_fault_topic_;
   std::string stop_topic_;
@@ -2438,6 +2575,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_origin_service_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr position_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr velocity_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr current_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr mode_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr fault_sub_;
   rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr stop_sub_;
@@ -2465,6 +2603,7 @@ private:
   std::mutex feedback_mutex_;
   std::mutex command_publish_mutex_;
   FeedbackSnapshot feedback_;
+  std::deque<std::pair<TimePoint, double>> current_feedback_samples_;
   std::mutex fault_mutex_;
   std::string feedback_fault_text_;
 };

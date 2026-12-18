@@ -56,13 +56,28 @@ shoot_belt_sequence:
     # 上記時間内の位置フィードバック最大値－最小値の許容範囲 [mm]。
     origin_return_position_tolerance_mm: 2.0
 
+    # 原点到達判定方式。
+    # position: 位置フィードバックが一定時間安定したら原点到達。
+    # current: 電流フィードバックの絶対値がしきい値以上で一定時間継続したら原点到達。
+    origin_return_detection_method: position
+
+    # current方式で原点到達と判定する電流の絶対値 [A]。
+    origin_return_current_threshold_a: 7.0
+
+    # current方式で電流しきい値以上が連続する必要時間 [秒]。
+    origin_return_current_stable_time_sec: 0.1
+
+    # current方式で使用する電流フィードバックの受信タイムアウト [秒]。
+    # 継続判定中にこの時間以上フィードバックが途絶えた場合は異常終了する。
+    current_feedback_timeout_sec: 3.0
+
     # 逆方向への実移動を検出するため、反転開始位置からこの距離 [mm] 以上変化することを要求する。
     origin_reverse_motion_threshold_mm: 0.1
 
     # 正方向へ原点復帰窓に到達するまでの最大時間 [秒]。
     origin_approach_timeout_sec: 15.0
 
-    # 逆方向へ移動し、位置安定条件が成立するまでの最大時間 [秒]。
+    # 逆方向へ移動し、選択した原点到達判定が成立するまでの最大時間 [秒]。
     origin_return_timeout_sec: 15.0
 
     # Action完了時・手動RESET時に、原点リセット後の0 mm位置フィードバックを確認する最大時間 [秒]。
@@ -133,6 +148,9 @@ shoot_belt_sequence:
 
     # CAN受信ノードから受け取るモーター速度 [rad/s]（CAN ID 0x210）。
     feedback_velocity_topic: /shoot_belt/feedback/velocity
+
+    # CAN受信ノードから受け取る現在電流 [A]（CAN ID 0x231）。
+    feedback_current_topic: /shoot_belt/feedback/current
 
     # CAN受信ノードが検出した不正なフィードバックを受け取るトピック。
     feedback_fault_topic: /shoot_belt/feedback/fault
@@ -252,8 +270,12 @@ shoot_belt_can_rx:
     mode_topic: /shoot_belt/feedback/control_mode
 
     # CAN ID 0x210 のモーター速度 [rad/s] を公開するトピック。
-    # 現在の受信処理では4 byte float32 little-endianを想定する。
+    # 4 byte float32 little-endian。
     velocity_topic: /shoot_belt/feedback/velocity
+
+    # CAN ID 0x231 の現在電流 [A] を公開するトピック。
+    # 4 byte float32 little-endian。
+    current_topic: /shoot_belt/feedback/current
 
     # CANフレームの形式・値に問題があった場合に通知するトピック。
     fault_topic: /shoot_belt/feedback/fault

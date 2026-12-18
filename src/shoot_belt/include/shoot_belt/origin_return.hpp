@@ -62,6 +62,63 @@ inline bool hasStablePositionWindow(
   return observed_range_mm <= tolerance_mm;
 }
 
+// Tracks whether consecutive current-feedback samples remain at or above
+// an absolute-current threshold for the requested duration. Call update()
+// only when a new feedback sample arrives. A sample below the threshold
+// resets the active interval; non-finite samples or invalid settings also
+// reset the detector.
+template<typename TimePointT, typename DurationT>
+class CurrentThresholdDetector
+{
+public:
+  bool update(
+    const TimePointT & sample_time,
+    double current_a,
+    double threshold_a,
+    const DurationT & stable_duration)
+  {
+    if (!std::isfinite(current_a) || !std::isfinite(threshold_a) ||
+      threshold_a <= 0.0 || stable_duration <= DurationT::zero())
+    {
+      reset();
+      return false;
+    }
+
+    if (have_sample_ && sample_time <= last_sample_time_) {
+      return false;
+    }
+
+    last_sample_time_ = sample_time;
+    have_sample_ = true;
+
+    if (std::abs(current_a) < threshold_a) {
+      active_ = false;
+      return false;
+    }
+
+    if (!active_) {
+      active_ = true;
+      threshold_start_time_ = sample_time;
+    }
+
+    return (sample_time - threshold_start_time_) >= stable_duration;
+  }
+
+  void reset()
+  {
+    have_sample_ = false;
+    active_ = false;
+    last_sample_time_ = TimePointT{};
+    threshold_start_time_ = TimePointT{};
+  }
+
+private:
+  bool have_sample_{false};
+  bool active_{false};
+  TimePointT last_sample_time_{};
+  TimePointT threshold_start_time_{};
+};
+
 // Select the first non-negative window whose upper edge is not behind the
 // current position. If the current position is already inside a window,
 // that window is returned; a position in a gap selects the next window.
