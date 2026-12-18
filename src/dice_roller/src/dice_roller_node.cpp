@@ -15,6 +15,7 @@
 #include "dice_roller/action/execute.hpp"
 #include "dice_roller/action/expand.hpp"
 #include "dice_roller/can_codec.hpp"
+#include "dice_roller/gripper_protocol.hpp"
 #include "dice_roller/rotation_table.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
@@ -328,7 +329,8 @@ private:
       lift_feedback_.received_at = now;
       lift_feedback_.valid = true;
     } else if (frame->id == 0x2A2U) {
-      if (frame->dlc != 1U || frame->data[0] > 2U) {
+      if (frame->dlc != 1U ||
+        !dice_roller::is_valid_gripper_feedback_state(frame->data[0])) {
         report_feedback_fault("CAN ID 0x2A2 must have DLC=1 and state in [0,2]");
         return;
       }
@@ -580,7 +582,7 @@ private:
 
   bool publish_gripper_command(const uint8_t value)
   {
-    if (value > 1U) {
+    if (!dice_roller::is_valid_gripper_command(value)) {
       request_termination(TerminalStatus::ABORTED, "Refusing to send an invalid gripper command");
       return false;
     }
@@ -610,8 +612,18 @@ private:
         return publish_float_command(0x1A0U, tracker.target);
       case Actuator::LIFT:
         return publish_float_command(0x1A1U, tracker.target);
-      case Actuator::GRIPPER:
-        return publish_gripper_command(static_cast<uint8_t>(tracker.target));
+      case Actuator::GRIPPER: {
+        uint8_t command = 0U;
+        if (!dice_roller::gripper_command_for_feedback_target(
+            static_cast<uint8_t>(tracker.target), command))
+        {
+          request_termination(
+            TerminalStatus::ABORTED,
+            "Refusing to send a gripper command for an invalid feedback target");
+          return false;
+        }
+        return publish_gripper_command(command);
+      }
     }
     return false;
   }

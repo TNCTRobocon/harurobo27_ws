@@ -66,6 +66,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_can_codec test/test_can_codec.cpp)
   target_include_directories(test_can_codec PRIVATE include)
+
+  ament_add_gtest(test_gripper_protocol test/test_gripper_protocol.cpp)
+  target_include_directories(test_gripper_protocol PRIVATE include)
 endif()
 
 ament_export_include_directories(include)

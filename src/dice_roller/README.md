@@ -66,10 +66,15 @@ All frames use standard 11-bit identifiers.
 |---|---:|---|---:|
 | TX | 0x1A0 | target rotation angle, float32 little-endian, degrees | 4 |
 | TX | 0x1A1 | target lift position, float32 little-endian, mm | 4 |
-| TX | 0x1A2 | gripper command, uint8 (0=open, 1=close) | 1 |
+| TX | 0x1A2 | gripper trigger, uint8 (0=open, 3=close) | 1 |
 | RX | 0x2A0 | current rotation angle, float32 little-endian, degrees | 4 |
 | RX | 0x2A1 | current lift position, float32 little-endian, mm | 4 |
 | RX | 0x2A2 | gripper state, uint8 (0=open, 1=closed, 2=moving) | 1 |
+
+For gripper control, the TX command value and RX feedback state are distinct:
+TX sends `0` to open and `3` to close; RX continues to report `0` (open),
+`1` (closed), and `2` (moving). The action tracker waits for the RX state,
+not for the numeric TX command value.
 
 The controller publishes to `/can_tx` and subscribes to `/can_rx`.
 A target is retransmitted at `can_command_period_ms` until its feedback is
