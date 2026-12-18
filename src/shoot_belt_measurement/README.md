@@ -10,11 +10,13 @@ shoot_belt のサービス要求、Action送受信、サーバー内部の処理
 - サーバー内部の初期フィードバック確認、電流制御モード指令、モードフィードバック確認、最初の非ゼロ電流指令の各時刻を記録する。
 - shoot_belt が各Goal受理時にUUIDと紐付けて通知する、アクション開始時点で確定した最終指示電流を記録する。GUIによる後続の設定変更の影響は受けない。
 - Action Client側のGoal受理応答と、Action結果コールバック受信時刻を記録する。
-- can_interface（既定値 can0）を直接受信し、標準CAN ID 0x100、DLC=4のfloat32 little-endianフレームのうち、絶対値が current_zero_epsilon_a を超える最初の電流指令を検出する。初期化時の0 Aフレームは除外する。
+- can_interface（既定値 can0）を直接受信し、標準CAN ID 0x100、DLC=4のfloat32 little-endianフレームから、絶対値が current_zero_epsilon_a を超える最初の電流指令を検出する。初期化時の0 Aフレームは除外する。
+- CAN ID 0x210（速度）、0x220（位置）、0x232（温度）もDLC=4のfloat32 little-endianとして受信する。
 - 最初の非ゼロ電流CANフレーム受信時点の最新位置を基準にし、位置変化しきい値を連続サンプルで超えた場合に位置変化を確定する（既存計測）。
 - shoot_belt が最初の非ゼロ電流指令をPublishしたsteady_clock時刻を別の基準にし、その時刻以前で最も新しい位置フィードバックを開始位置として、同じしきい値・連続サンプル数で位置変化を検出する。タイミングイベントの受信が遅れた場合は保持済み位置履歴をPublish時刻以降について再評価する。
 - Publish基準の位置変化について、最初にしきい値を超えた位置サンプル時刻と、連続サンプル数を満たして確定した時刻の両方を記録する。基準時点の位置が取得できない、または古い場合は時間を推定せず空欄とする。
 - Action開始からAction終了まで、位置または速度の更新ごとに最新値と各サンプルの時刻・経過時間・サンプル年齢を保存する。
+- CAN ID 0x232の現在温度を常時受信し、Action Goal送信直前の最新値をそのActionの温度として固定する。フィードバックの経過時間が temperature_feedback_max_age_sec を超える場合、または未受信の場合は温度を未取得とする。
 - 各イベントは同一ホストの std::chrono::steady_clock で計測する。サーバーイベントはGoal UUIDで対象Actionに対応付ける。
 - measurement_position_mm で指定した、各Action開始位置からの移動距離に到達した時刻を位置サンプル間で補間する。
 - その時刻を挟むCAN ID 0x210の角速度サンプルを時間補間し、指定移動距離での角速度 [rad/s] を抽出する。前後の角速度サンプル間隔が50 msを超える場合は、推定値を作らず計測失敗とする。
@@ -65,7 +67,7 @@ Action完了後、shoot_belt_measurement を起動したターミナルに飛距
 
 実験一覧は ~/.ros/shoot_belt_measurement/summary.csv に追記します。従来の詳細計測CSVは ~/.ros/shoot_belt_measurement/<日時>/ に実験ごとに保存します。
 
-- ~/.ros/shoot_belt_measurement/summary.csv: 実験一覧。列は timestamp,initial_current_a,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m。initial_current_a はCAN ID 0x100で受信した最初の非ゼロ指令値、command_current_a はshoot_beltがGoal受理時に確定した最終指示電流です。既存CSVの旧 command_current_a 列は実際には初期電流だったため、次回保存時に initial_current_a へ移し、新しい command_current_a は過去分を空欄として履歴を維持します。
+- ~/.ros/shoot_belt_measurement/summary.csv: 実験一覧。列は timestamp,initial_current_a,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m,temperature_c。temperature_c はAction Goal送信直前に取得したCAN ID 0x232の温度 [℃]。initial_current_a はCAN ID 0x100で受信した最初の非ゼロ指令値、command_current_a はshoot_beltがGoal受理時に確定した最終指示電流です。既存CSVの旧 command_current_a 列は実際には初期電流だったため、次回保存時に initial_current_a へ移し、新しい command_current_a は過去分を空欄として履歴を維持します。
 - ~/.ros/shoot_belt_measurement/<日時>/summary.csv: 従来の電流CAN受信・位置変化・最大速度などに加え、initial_current_a、command_current_a、Publish基準の位置変化初検出・確定までの時間、サービス受信→Action送信、Action送信→サーバーGoal受信、受理判断、実行開始、初期フィードバック確認、モード切替、最初の非ゼロ電流指令、Action結果受信までの区間時間を保存します。計測できなかった値・区間は空欄です。
 - ~/.ros/shoot_belt_measurement/<日時>/events.csv: イベント名、Goal UUID、steady_clockのナノ秒時刻、サービス受信からの経過時間、Action送信からの経過時間を時系列で保存します。
 - ~/.ros/shoot_belt_measurement/<日時>/timeseries.csv: Action開始からの位置・速度のサンプル時刻と値。各行の updated_signal がその行を追加した信号（position または velocity）を示す。もう一方の値は最新サンプルを保持し、*_age_ms で古さを確認できます。
@@ -78,7 +80,7 @@ Joy設定は config/measurement.yaml の shoot_belt_measurement_joy セクショ
 
 ## 主なパラメータ
 
-config/measurement.yaml を参照してください。measurement_position_mm は各Actionの開始位置からの移動距離 [mm] です（初期値300.0 mm）。can_interface は受信するLinux CANインターフェース、can_error_log_path と can_error_log_interval_sec は共通ライブラリの受信エラーログ設定です。特に position_change_threshold_mm と position_change_confirmation_samples は位置フィードバックのノイズに合わせて調整します。
+config/measurement.yaml を参照してください。measurement_position_mm は各Actionの開始位置からの移動距離 [mm] です（初期値300.0 mm）。can_interface は受信するLinux CANインターフェース、can_error_log_path と can_error_log_interval_sec は共通ライブラリの受信エラーログ設定です。temperature_feedback_max_age_sec はAction送信時に採用する温度フィードバックの最大経過時間 [s]（初期値1.0秒）です。特に position_change_threshold_mm と position_change_confirmation_samples は位置フィードバックのノイズに合わせて調整します。
 
 current_can_to_position_change_ms は最初のしきい値交差までの時間です。current_can_to_position_confirmation_ms は連続サンプル条件を満たすまでの時間です。
 

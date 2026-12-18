@@ -16,6 +16,10 @@ shoot_belt_measurement_node:
     # not the absolute position feedback value.
     measurement_position_mm: 500.0
 
+    # Maximum age [s] of CAN ID 0x232 temperature feedback accepted at Action send.
+    # Missing or stale feedback is recorded as an empty temperature_c field.
+    temperature_feedback_max_age_sec: 1.0
+
     action_server_wait_timeout_sec: 10.0
     initial_feedback_max_age_sec: 0.2
     current_zero_epsilon_a: 0.001

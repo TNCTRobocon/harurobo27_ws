@@ -63,6 +63,8 @@ public:
       "output_directory", "~/.ros/shoot_belt_measurement");
     measurement_position_mm_ =
       declare_parameter<double>("measurement_position_mm", 300.0);
+    temperature_feedback_max_age_sec_ = declare_parameter<double>(
+      "temperature_feedback_max_age_sec", 1.0);
 
     action_server_wait_timeout_sec_ =
       declare_parameter<double>("action_server_wait_timeout_sec", 10.0);
@@ -119,7 +121,8 @@ public:
       start_service_name_.c_str());
     RCLCPP_INFO(
       get_logger(),
-      "Watching SocketCAN interface=%s (current ID 0x100, position ID 0x220, velocity ID 0x210)",
+      "Watching SocketCAN interface=%s (current ID 0x100, position ID 0x220, "
+      "velocity ID 0x210, temperature ID 0x232)",
       can_interface_.c_str());
   }
 
@@ -174,6 +177,7 @@ private:
     bool have_position_at_action_start{false};
     bool have_velocity_at_action_start{false};
     bool have_position_at_current_can{false};
+    bool have_temperature_at_action_start{false};
 
     SystemClock::time_point action_start_system{};
     SteadyTime service_request_time{};
@@ -190,6 +194,7 @@ private:
     double position_at_current_can_mm{0.0};
     double initial_current_a{0.0};
     double command_current_a{0.0};
+    double temperature_at_action_start_c{0.0};
     double measurement_position_mm{0.0};
     bool have_angular_velocity_at_position{false};
     double angular_velocity_at_position_rad_s{0.0};
@@ -508,6 +513,8 @@ private:
       can_error_log_interval_sec_ < 0.0 ||
       !std::isfinite(measurement_position_mm_) ||
       measurement_position_mm_ <= 0.0 ||
+      !std::isfinite(temperature_feedback_max_age_sec_) ||
+      temperature_feedback_max_age_sec_ <= 0.0 ||
       position_change_confirmation_samples_ < 1)
     {
       throw std::invalid_argument("One or more measurement parameters are invalid");
@@ -627,6 +634,8 @@ private:
       have_current_can_ = false;
       have_command_current_ = false;
       command_current_a_ = 0.0;
+      have_temperature_at_action_start_ = false;
+      temperature_at_action_start_c_ = 0.0;
       action_to_current_can_socketcan_receive_ms_ = 0.0;
       have_current_publish_position_ = false;
       publish_position_baseline_attempted_ = false;
@@ -777,6 +786,34 @@ private:
         appendSeriesRowLocked(series_snapshot_time, "action_start");
         action_start_ = SteadyClock::now();
         action_start_system_ = SystemClock::now();
+
+        // Latch the newest temperature feedback no later than the Action send
+        // timestamp. A stale or unavailable sample is deliberately left blank.
+        if (latest_temperature_.valid) {
+          const double temperature_age_sec = std::chrono::duration<double>(
+            action_start_ - latest_temperature_.time).count();
+          if (temperature_age_sec >= 0.0 &&
+            temperature_age_sec <= temperature_feedback_max_age_sec_)
+          {
+            have_temperature_at_action_start_ = true;
+            temperature_at_action_start_c_ =
+              static_cast<double>(latest_temperature_.value);
+            RCLCPP_INFO(
+              get_logger(), "Action-start temperature captured: %.2f C (feedback age %.3f s)",
+              temperature_at_action_start_c_, temperature_age_sec);
+          } else {
+            RCLCPP_WARN(
+              get_logger(),
+              "Temperature feedback is stale at Action start (age %.3f s, maximum %.3f s); "
+              "temperature will be blank in summary.csv",
+              temperature_age_sec, temperature_feedback_max_age_sec_);
+          }
+        } else {
+          RCLCPP_WARN(
+            get_logger(),
+            "No temperature feedback received before Action start; "
+            "temperature will be blank in summary.csv");
+        }
         recordTimingEventLocked("", "client_goal_send_api_called", action_start_);
       }
       (void)action_client_->async_send_goal(goal, options);
@@ -804,7 +841,7 @@ private:
       }
 
       if (frame.can_id != 0x100U && frame.can_id != 0x220U &&
-        frame.can_id != 0x210U)
+        frame.can_id != 0x210U && frame.can_id != 0x232U)
       {
         continue;
       }
@@ -832,8 +869,19 @@ private:
         onPosition(value, receive_time);
       } else if (frame.can_id == 0x210U) {
         onVelocity(value, receive_time);
+      } else if (frame.can_id == 0x232U) {
+        onTemperature(value, receive_time);
       }
     }
+  }
+
+  void onTemperature(float temperature_c, const SteadyTime & receive_time)
+  {
+    // Keep temperature feedback current even while no Action is being measured.
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    latest_temperature_.valid = true;
+    latest_temperature_.value = temperature_c;
+    latest_temperature_.time = receive_time;
   }
 
   void onCurrentCan(float current_a, const SteadyTime & receive_time)
@@ -1128,6 +1176,7 @@ private:
       snapshot.have_position_at_action_start = have_position_at_action_start_;
       snapshot.have_velocity_at_action_start = have_velocity_at_action_start_;
       snapshot.have_position_at_current_can = have_position_at_current_can_;
+      snapshot.have_temperature_at_action_start = have_temperature_at_action_start_;
       snapshot.action_start_system = action_start_system_;
       snapshot.service_request_time = service_request_time_;
       snapshot.have_service_request_time = have_service_request_time_;
@@ -1148,6 +1197,7 @@ private:
       snapshot.position_at_current_can_mm = position_at_current_can_mm_;
       snapshot.initial_current_a = current_can_a_;
       snapshot.command_current_a = command_current_a_;
+      snapshot.temperature_at_action_start_c = temperature_at_action_start_c_;
       snapshot.measurement_position_mm = measurement_position_mm_;
       snapshot.have_angular_velocity_at_position = have_angular_velocity_at_position_;
       snapshot.angular_velocity_at_position_rad_s = angular_velocity_at_position_rad_s_;
@@ -1304,6 +1354,9 @@ private:
     const auto summary_path = base_directory / "summary.csv";
     const std::string expected_header =
       "timestamp,initial_current_a,command_current_a,measurement_position_mm,"
+      "angular_velocity_rad_s,distance_m,temperature_c";
+    const std::string previous_header =
+      "timestamp,initial_current_a,command_current_a,measurement_position_mm,"
       "angular_velocity_rad_s,distance_m";
     const std::string legacy_header =
       "timestamp,command_current_a,measurement_position_mm,angular_velocity_rad_s,distance_m";
@@ -1316,41 +1369,46 @@ private:
       if (!existing.is_open() || !std::getline(existing, actual_header)) {
         throw std::runtime_error("Could not read existing summary CSV header");
       }
-      if (actual_header == legacy_header) {
+      if (actual_header == legacy_header || actual_header == previous_header) {
+        const bool migrate_legacy_layout = actual_header == legacy_header;
         const auto temporary_path = std::filesystem::path(
           summary_path.string() + ".migrating");
         try {
-          std::ifstream legacy_input(summary_path);
+          std::ifstream old_input(summary_path);
           std::ofstream migrated(temporary_path, std::ios::out | std::ios::trunc);
           std::string line;
-          if (!legacy_input.is_open() || !migrated.is_open() ||
-            !std::getline(legacy_input, line) || line != legacy_header)
+          if (!old_input.is_open() || !migrated.is_open() ||
+            !std::getline(old_input, line) || line != actual_header)
           {
-            throw std::runtime_error("Could not reopen legacy summary.csv for migration");
+            throw std::runtime_error("Could not reopen existing summary.csv for migration");
           }
           migrated << expected_header << '\n';
-          while (std::getline(legacy_input, line)) {
+          while (std::getline(old_input, line)) {
             if (line.empty()) {
               migrated << '\n';
               continue;
             }
-            const auto first_separator = line.find(',');
-            const auto second_separator = first_separator == std::string::npos ?
-              std::string::npos : line.find(',', first_separator + 1U);
-            if (second_separator == std::string::npos) {
-              throw std::runtime_error("Legacy summary.csv contains a malformed data row");
+            if (migrate_legacy_layout) {
+              const auto first_separator = line.find(',');
+              const auto second_separator = first_separator == std::string::npos ?
+                std::string::npos : line.find(',', first_separator + 1U);
+              if (second_separator == std::string::npos) {
+                throw std::runtime_error("Legacy summary.csv contains a malformed data row");
+              }
+              // The old command_current_a column stored the first non-zero CAN
+              // command. Preserve it as initial_current_a and leave the newer
+              // command_current_a and temperature_c fields empty.
+              line.insert(second_separator, ",");
             }
-            // The old command_current_a column stored the first non-zero CAN
-            // command. Preserve that historical value as initial_current_a;
-            // command_current_a remains empty because it was not recorded.
-            line.insert(second_separator, ",");
+            // Previous layouts did not contain temperature_c.
+            line += ",";
             migrated << line << '\n';
           }
           migrated.flush();
-          if (!legacy_input.eof() || !migrated.good()) {
-            throw std::runtime_error("Failed while migrating legacy summary.csv");
+          if (!old_input.eof() || !migrated.good()) {
+            throw std::runtime_error("Failed while migrating existing summary.csv");
           }
-          legacy_input.close();
+          old_input.close();
           migrated.close();
           std::filesystem::rename(temporary_path, summary_path);
         } catch (...) {
@@ -1382,7 +1440,11 @@ private:
     if (snapshot.have_angular_velocity_at_position) {
       output << snapshot.angular_velocity_at_position_rad_s;
     }
-    output << ',' << distance_m << '\n';
+    output << ',' << distance_m << ',';
+    writeOptional(
+      output, snapshot.have_temperature_at_action_start,
+      snapshot.temperature_at_action_start_c);
+    output << '\n';
     output.flush();
     if (!output.good()) {
       throw std::runtime_error("Failed while writing " + summary_path.string());
@@ -1411,6 +1473,12 @@ private:
       std::cout << "指示電流         : 取得できませんでした\n";
     }
     std::cout << "計測位置         : " << snapshot.measurement_position_mm << " mm\n";
+    if (snapshot.have_temperature_at_action_start) {
+      std::cout << "Action開始温度   : "
+                << snapshot.temperature_at_action_start_c << " C\n";
+    } else {
+      std::cout << "Action開始温度   : 取得できませんでした\n";
+    }
 
     if (snapshot.have_angular_velocity_at_position) {
       std::cout << "計測角速度       : "
@@ -1731,6 +1799,7 @@ private:
   double current_zero_epsilon_a_{0.001};
   double position_change_threshold_mm_{1.0};
   double measurement_position_mm_{300.0};
+  double temperature_feedback_max_age_sec_{1.0};
   int position_change_confirmation_samples_{3};
 
   rclcpp_action::Client<Action>::SharedPtr action_client_;
@@ -1753,6 +1822,7 @@ private:
   bool have_velocity_at_action_start_{false};
   bool have_current_can_{false};
   bool have_position_at_current_can_{false};
+  bool have_temperature_at_action_start_{false};
   bool have_position_change_{false};
   bool have_position_confirmation_{false};
   bool awaiting_distance_input_{false};
@@ -1782,6 +1852,7 @@ private:
 
   TimedValue latest_position_;
   TimedValue latest_velocity_;
+  TimedValue latest_temperature_;
   std::deque<TimedValue> position_history_;
   std::deque<TimedValue> velocity_history_;
   double angular_velocity_at_position_rad_s_{0.0};
@@ -1789,6 +1860,7 @@ private:
   double velocity_at_action_start_rad_s_{0.0};
   double position_at_current_can_mm_{0.0};
   double current_can_a_{0.0};
+  double temperature_at_action_start_c_{0.0};
   double current_publish_position_mm_{0.0};
   int publish_position_change_consecutive_samples_{0};
   bool have_command_current_{false};
