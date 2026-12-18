@@ -12,8 +12,9 @@ contains ROS 2-side logic only. It does not modify or implement STM32 firmware.
   in the same control cycle. The action succeeds only after all three
   feedback conditions are stable.
 - `/dice_roller/execute` — accepted only after a successful expand action.
-  It closes the gripper, moves the lift to startup position +
-  `execute_lift_position_mm` (default 100 mm), applies the rotation plan for
+  It closes the gripper, waits `gripper_close_wait_sec` (default 0 seconds)
+  after closed-state feedback is stable, moves the lift to startup position +
+  `execute_lift_position_mm` (default 200 mm), applies the rotation plan for
   the latest received face pair, then executes the
   corresponding FRONT, BACK, or NONE sequence.
 
@@ -27,7 +28,16 @@ The node provides `/weed_pointer/set_dice_faces` using the existing
 faces in the range 1..6. Unsupported pairs are rejected. Face updates are
 rejected while an action is active.
 
-### External start/end services
+### Gripper close wait
+
+`gripper_close_wait_sec` controls the delay between stable closed-state
+feedback from CAN ID `0x2A2` (state `1`) and the start of the execute lift
+movement. The timer starts only after the gripper feedback has remained at the
+closed target for `feedback_stable_time_sec`. The parameter must be finite and
+non-negative. Its default is `0.0` seconds to preserve the previous timing;
+set it in `config/dice_roller.yaml` to the required hold time.
+
+## External start/end services
 
 The controller calls two `std_srvs/srv/Trigger` services:
 
@@ -112,7 +122,7 @@ values:
 
 - Expand: origin + configured expand offsets (default 0 degrees and 0 mm).
 - Execute lift: startup lift + configured `execute_lift_position_mm`
-  (default 100 mm).
+  (default 200 mm).
 - FRONT operation lift: startup lift + configured `front_lift_position_mm`
   (default 250 mm), followed by gripper open.
 - BACK operation lift: startup lift + configured `back_lift_position_mm`

@@ -62,6 +62,7 @@ public:
     rotation_timeout_sec_ = declare_parameter<double>("rotation_timeout_sec", 10.0);
     lift_timeout_sec_ = declare_parameter<double>("lift_timeout_sec", 10.0);
     gripper_timeout_sec_ = declare_parameter<double>("gripper_timeout_sec", 5.0);
+    gripper_close_wait_sec_ = declare_parameter<double>("gripper_close_wait_sec", 0.0);
     service_call_timeout_sec_ = declare_parameter<double>("service_call_timeout_sec", 3.0);
 
     rotation_direction_sign_ = declare_parameter<int>("rotation_direction_sign", 1);
@@ -69,7 +70,7 @@ public:
 
     expand_angle_deg_ = declare_parameter<double>("expand_angle_deg", 0.0);
     expand_lift_position_mm_ = declare_parameter<double>("expand_lift_position_mm", 0.0);
-    execute_lift_position_mm_ = declare_parameter<double>("execute_lift_position_mm", 100.0);
+    execute_lift_position_mm_ = declare_parameter<double>("execute_lift_position_mm", 200.0);
     front_lift_position_mm_ = declare_parameter<double>("front_lift_position_mm", 250.0);
     back_lift_position_mm_ = declare_parameter<double>("back_lift_position_mm", 10.0);
 
@@ -145,7 +146,8 @@ private:
     CLEANUP_END_SERVICE = 10U,
     BACK_LIFT_10 = 11U,
     NONE_LIFT_0 = 12U,
-    NONE_OPEN_GRIPPER = 13U
+    NONE_OPEN_GRIPPER = 13U,
+    EXEC_GRIPPER_CLOSE_WAIT = 14U
   };
 
   enum class Actuator
@@ -213,6 +215,9 @@ private:
       gripper_timeout_sec_ <= 0.0)
     {
       throw std::invalid_argument("Timeout parameters must be > 0");
+    }
+    if (!std::isfinite(gripper_close_wait_sec_) || gripper_close_wait_sec_ < 0.0) {
+      throw std::invalid_argument("gripper_close_wait_sec must be finite and >= 0");
     }
     if (feedback_stable_time_sec_ < 0.0 ||
       rotation_tolerance_deg_ < 0.0 || lift_tolerance_mm_ < 0.0)
@@ -772,6 +777,9 @@ private:
       case Phase::NONE_OPEN_GRIPPER:
         tick_execute_tracker(now);
         break;
+      case Phase::EXEC_GRIPPER_CLOSE_WAIT:
+        tick_gripper_close_wait(now);
+        break;
       case Phase::BACK_START_SERVICE:
         tick_start_service(now);
         break;
@@ -827,10 +835,15 @@ private:
 
     switch (phase_) {
       case Phase::EXEC_CLOSE_GRIPPER:
-        start_current_tracker(
-          Phase::EXEC_LIFT_100, Actuator::LIFT,
-          startup_lift_mm_ + static_cast<float>(execute_lift_position_mm_),
-          lift_timeout_sec_, "Moving lift to startup position + execute_lift_position_mm");
+        // Start the configurable delay only after the closed-state feedback
+        // has satisfied the tracker's stable-time requirement.
+        phase_ = Phase::EXEC_GRIPPER_CLOSE_WAIT;
+        phase_started_at_ = Clock::now();
+        phase_detail_ = "Waiting after stable gripper-closed feedback";
+        RCLCPP_INFO(
+          get_logger(),
+          "Gripper closed feedback stable; waiting %.3f sec before lift movement",
+          gripper_close_wait_sec_);
         break;
 
       case Phase::EXEC_LIFT_100:
@@ -885,6 +898,19 @@ private:
         request_termination(TerminalStatus::ABORTED, "Internal error: unexpected tracker phase");
         break;
     }
+  }
+
+  void tick_gripper_close_wait(const TimePoint now)
+  {
+    if (seconds_between(now, phase_started_at_) < gripper_close_wait_sec_) {
+      return;
+    }
+
+    RCLCPP_INFO(get_logger(), "Gripper close wait completed; starting lift movement");
+    start_current_tracker(
+      Phase::EXEC_LIFT_100, Actuator::LIFT,
+      startup_lift_mm_ + static_cast<float>(execute_lift_position_mm_),
+      lift_timeout_sec_, "Moving lift to startup position + execute_lift_position_mm");
   }
 
   void after_rotation()
@@ -1194,6 +1220,7 @@ private:
     switch (phase_) {
       case Phase::EXPAND_ALL: return "expand";
       case Phase::EXEC_CLOSE_GRIPPER: return "close_gripper";
+      case Phase::EXEC_GRIPPER_CLOSE_WAIT: return "gripper_close_wait";
       case Phase::EXEC_LIFT_100: return "lift";
       case Phase::EXEC_ROTATE: return "rotate";
       case Phase::FRONT_LIFT_250: return "front_lift";
@@ -1224,6 +1251,7 @@ private:
 
     switch (phase_) {
       case Phase::EXEC_CLOSE_GRIPPER: return 0.10F;
+      case Phase::EXEC_GRIPPER_CLOSE_WAIT: return 0.15F;
       case Phase::EXEC_LIFT_100: return 0.25F;
       case Phase::EXEC_ROTATE: return 0.45F;
       case Phase::BACK_LIFT_10: return 0.55F;
@@ -1278,6 +1306,7 @@ private:
   double rotation_timeout_sec_{10.0};
   double lift_timeout_sec_{10.0};
   double gripper_timeout_sec_{5.0};
+  double gripper_close_wait_sec_{0.0};
   double service_call_timeout_sec_{3.0};
 
   int rotation_direction_sign_{1};
@@ -1285,7 +1314,7 @@ private:
 
   double expand_angle_deg_{0.0};
   double expand_lift_position_mm_{0.0};
-  double execute_lift_position_mm_{100.0};
+  double execute_lift_position_mm_{200.0};
   double front_lift_position_mm_{250.0};
   double back_lift_position_mm_{10.0};
 
