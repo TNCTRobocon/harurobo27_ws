@@ -12,9 +12,10 @@ contains ROS 2-side logic only. It does not modify or implement STM32 firmware.
   in the same control cycle. The action succeeds only after all three
   feedback conditions are stable.
 - `/dice_roller/execute` — accepted only after a successful expand action.
-  It closes the gripper, moves the lift to startup position + 100 mm, applies
-  the rotation plan for the latest received face pair, and executes the
-  optional front/back operation.
+  It closes the gripper, moves the lift to startup position +
+  `execute_lift_position_mm` (default 100 mm), applies the rotation plan for
+  the latest received face pair, then executes the
+  corresponding FRONT, BACK, or NONE sequence.
 
 Both actions have empty goals and return `success` plus a result message.
 Feedback reports the current phase and detail.
@@ -33,13 +34,20 @@ The controller calls two `std_srvs/srv/Trigger` services:
 - `/dice_roller/start`
 - `/dice_roller/end`
 
-For a BACK plan, the controller performs the following sequence:
+After rotation, the additional sequence depends on the rotation-table entry:
 
-1. Move the lift to startup lift position + `back_lift_position_mm` (default
-   10 mm), waiting for stable position feedback.
-2. Call START and wait for a successful service response.
-3. Open the gripper and wait for the open-state feedback.
-4. Call END and wait for a successful service response.
+- FRONT: move the lift to startup lift position + configured
+  `front_lift_position_mm` (default 250 mm), wait for stable position
+  feedback, then open the gripper and wait for open-state feedback.
+- BACK:
+  1. Move the lift to startup lift position + `back_lift_position_mm` (default
+     10 mm), waiting for stable position feedback.
+  2. Call START and wait for a successful service response.
+  3. Open the gripper and wait for the open-state feedback.
+  4. Call END and wait for a successful service response.
+- NONE: move the lift back to the startup lift position (0 mm offset), wait
+  for stable position feedback, then open the gripper and wait for open-state
+  feedback. This applies to every NONE entry regardless of its rotation angle.
 
 If cancellation, timeout, or feedback abnormality occurs after a START request
 has been sent, the controller waits for the START response (bounded by
@@ -75,10 +83,14 @@ are captured as the relative origin. All targets are calculated from these
 values:
 
 - Expand: origin + configured expand offsets (default 0 degrees and 0 mm).
-- Execute lift: startup lift + 100 mm.
-- Front operation lift: startup lift + 250 mm.
-- Back operation lift: startup lift + configured `back_lift_position_mm`
-  (default 10 mm).
+- Execute lift: startup lift + configured `execute_lift_position_mm`
+  (default 100 mm).
+- FRONT operation lift: startup lift + configured `front_lift_position_mm`
+  (default 250 mm), followed by gripper open.
+- BACK operation lift: startup lift + configured `back_lift_position_mm`
+  (default 10 mm), followed by START, gripper open, and END.
+- NONE operation lift: startup lift + 0 mm, followed by gripper open,
+  regardless of the selected rotation angle.
 - Rotation: startup angle + the selected table's angle delta.
 
 The controller assumes the STM32 command and feedback use the same unwrapped

@@ -37,8 +37,8 @@ dice_roller_node:
     # Relative targets. These values are added to the startup feedback origin.
     expand_angle_deg: 0.0
     expand_lift_position_mm: 0.0
-    execute_lift_position_mm: 100.0
-    front_lift_position_mm: 250.0
+    execute_lift_position_mm: 200.0
+    front_lift_position_mm: 350.0
     # Back-side operation lift target, relative to the node-startup position.
     back_lift_position_mm: 10.0
 

@@ -138,7 +138,9 @@ private:
     BACK_OPEN_GRIPPER = 8U,
     BACK_END_SERVICE = 9U,
     CLEANUP_END_SERVICE = 10U,
-    BACK_LIFT_10 = 11U
+    BACK_LIFT_10 = 11U,
+    NONE_LIFT_0 = 12U,
+    NONE_OPEN_GRIPPER = 13U
   };
 
   enum class Actuator
@@ -736,6 +738,8 @@ private:
       case Phase::FRONT_OPEN_GRIPPER:
       case Phase::BACK_LIFT_10:
       case Phase::BACK_OPEN_GRIPPER:
+      case Phase::NONE_LIFT_0:
+      case Phase::NONE_OPEN_GRIPPER:
         tick_execute_tracker(now);
         break;
       case Phase::BACK_START_SERVICE:
@@ -824,6 +828,16 @@ private:
         finish_success("Execute completed: front-side operation confirmed");
         break;
 
+      case Phase::NONE_LIFT_0:
+        start_current_tracker(
+          Phase::NONE_OPEN_GRIPPER, Actuator::GRIPPER, 0.0F,
+          gripper_timeout_sec_, "Opening the gripper after returning the lift to startup position");
+        break;
+
+      case Phase::NONE_OPEN_GRIPPER:
+        finish_success("Execute completed: no-extra-operation lift and gripper sequence confirmed");
+        break;
+
       case Phase::BACK_LIFT_10:
         phase_ = Phase::BACK_START_SERVICE;
         phase_started_at_ = Clock::now();
@@ -852,7 +866,12 @@ private:
 
     switch (current_rotation_plan_->extra_operation) {
       case dice_roller::ExtraOperation::NONE:
-        finish_success("Execute completed: no additional front/back operation required");
+        start_current_tracker(
+          Phase::NONE_LIFT_0, Actuator::LIFT,
+          startup_lift_mm_ + 0.0F,
+          lift_timeout_sec_, "Moving lift to startup position (0 mm offset)");
+        RCLCPP_INFO(
+          get_logger(), "No-extra-operation sequence: moving lift to startup position (0 mm offset)");
         break;
 
       case dice_roller::ExtraOperation::FRONT:
@@ -1150,6 +1169,8 @@ private:
       case Phase::FRONT_LIFT_250: return "front_lift";
       case Phase::FRONT_OPEN_GRIPPER: return "front_open_gripper";
       case Phase::BACK_LIFT_10: return "back_lift";
+      case Phase::NONE_LIFT_0: return "none_lift_0";
+      case Phase::NONE_OPEN_GRIPPER: return "none_open_gripper";
       case Phase::BACK_START_SERVICE: return "back_start_service";
       case Phase::BACK_OPEN_GRIPPER: return "back_open_gripper";
       case Phase::BACK_END_SERVICE: return "back_end_service";
@@ -1176,6 +1197,8 @@ private:
       case Phase::EXEC_LIFT_100: return 0.25F;
       case Phase::EXEC_ROTATE: return 0.45F;
       case Phase::BACK_LIFT_10: return 0.55F;
+      case Phase::NONE_LIFT_0: return 0.70F;
+      case Phase::NONE_OPEN_GRIPPER: return 0.90F;
       case Phase::BACK_START_SERVICE: return 0.65F;
       case Phase::BACK_OPEN_GRIPPER: return 0.75F;
       case Phase::BACK_END_SERVICE: return 0.90F;
