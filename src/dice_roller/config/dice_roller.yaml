@@ -20,6 +20,11 @@ dice_roller_node:
     control_period_ms: 10
     can_command_period_ms: 50
 
+    # Axis direction: 1 keeps the STM32/CAN direction, -1 reverses it.
+    # Targets and feedback are converted consistently; tolerances stay positive.
+    rotation_direction_sign: 1
+    lift_direction_sign: 1
+
     # Feedback validity and completion conditions.
     feedback_timeout_sec: 1.0
     feedback_stable_time_sec: 0.10

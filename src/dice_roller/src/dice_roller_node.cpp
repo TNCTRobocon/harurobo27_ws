@@ -14,6 +14,7 @@
 #include "can_msgs/msg/frame.hpp"
 #include "dice_roller/action/execute.hpp"
 #include "dice_roller/action/expand.hpp"
+#include "dice_roller/axis_direction.hpp"
 #include "dice_roller/can_codec.hpp"
 #include "dice_roller/gripper_protocol.hpp"
 #include "dice_roller/rotation_table.hpp"
@@ -62,6 +63,9 @@ public:
     lift_timeout_sec_ = declare_parameter<double>("lift_timeout_sec", 10.0);
     gripper_timeout_sec_ = declare_parameter<double>("gripper_timeout_sec", 5.0);
     service_call_timeout_sec_ = declare_parameter<double>("service_call_timeout_sec", 3.0);
+
+    rotation_direction_sign_ = declare_parameter<int>("rotation_direction_sign", 1);
+    lift_direction_sign_ = declare_parameter<int>("lift_direction_sign", 1);
 
     expand_angle_deg_ = declare_parameter<double>("expand_angle_deg", 0.0);
     expand_lift_position_mm_ = declare_parameter<double>("expand_lift_position_mm", 0.0);
@@ -195,6 +199,12 @@ private:
 
   void validate_parameters()
   {
+    if (!dice_roller::is_valid_axis_direction_sign(rotation_direction_sign_) ||
+      !dice_roller::is_valid_axis_direction_sign(lift_direction_sign_))
+    {
+      throw std::invalid_argument(
+        "rotation_direction_sign and lift_direction_sign must each be either 1 or -1");
+    }
     if (control_period_ms_ <= 0 || command_period_ms_ <= 0) {
       throw std::invalid_argument("control_period_ms and can_command_period_ms must be > 0");
     }
@@ -258,6 +268,8 @@ private:
       return;
     }
 
+    // Feedback is stored in logical coordinates, so all relative targets and
+    // arrival checks use one consistent axis convention.
     startup_rotation_deg_ = rotation_feedback_.value;
     startup_lift_mm_ = lift_feedback_.value;
     startup_origin_captured_ = true;
@@ -312,7 +324,8 @@ private:
         report_feedback_fault("CAN ID 0x2A0 contains a non-finite angle");
         return;
       }
-      rotation_feedback_.value = value;
+      rotation_feedback_.value = dice_roller::raw_axis_to_logical(
+        value, rotation_direction_sign_);
       rotation_feedback_.received_at = now;
       rotation_feedback_.valid = true;
     } else if (frame->id == 0x2A1U) {
@@ -325,7 +338,8 @@ private:
         report_feedback_fault("CAN ID 0x2A1 contains a non-finite lift position");
         return;
       }
-      lift_feedback_.value = value;
+      lift_feedback_.value = dice_roller::raw_axis_to_logical(
+        value, lift_direction_sign_);
       lift_feedback_.received_at = now;
       lift_feedback_.valid = true;
     } else if (frame->id == 0x2A2U) {
@@ -609,9 +623,13 @@ private:
   {
     switch (tracker.actuator) {
       case Actuator::ROTATION:
-        return publish_float_command(0x1A0U, tracker.target);
+        return publish_float_command(
+          0x1A0U,
+          dice_roller::logical_axis_to_raw(tracker.target, rotation_direction_sign_));
       case Actuator::LIFT:
-        return publish_float_command(0x1A1U, tracker.target);
+        return publish_float_command(
+          0x1A1U,
+          dice_roller::logical_axis_to_raw(tracker.target, lift_direction_sign_));
       case Actuator::GRIPPER: {
         uint8_t command = 0U;
         if (!dice_roller::gripper_command_for_feedback_target(
@@ -634,13 +652,13 @@ private:
       case Actuator::ROTATION:
         return rotation_feedback_.valid &&
           seconds_between(now, rotation_feedback_.received_at) <= feedback_timeout_sec_ &&
-          std::abs(static_cast<double>(rotation_feedback_.value) -
-          static_cast<double>(tracker.target)) <= rotation_tolerance_deg_;
+          dice_roller::is_within_axis_tolerance(
+            rotation_feedback_.value, tracker.target, rotation_tolerance_deg_);
       case Actuator::LIFT:
         return lift_feedback_.valid &&
           seconds_between(now, lift_feedback_.received_at) <= feedback_timeout_sec_ &&
-          std::abs(static_cast<double>(lift_feedback_.value) -
-          static_cast<double>(tracker.target)) <= lift_tolerance_mm_;
+          dice_roller::is_within_axis_tolerance(
+            lift_feedback_.value, tracker.target, lift_tolerance_mm_);
       case Actuator::GRIPPER:
         return gripper_feedback_.valid &&
           seconds_between(now, gripper_feedback_.received_at) <= feedback_timeout_sec_ &&
@@ -1261,6 +1279,9 @@ private:
   double lift_timeout_sec_{10.0};
   double gripper_timeout_sec_{5.0};
   double service_call_timeout_sec_{3.0};
+
+  int rotation_direction_sign_{1};
+  int lift_direction_sign_{1};
 
   double expand_angle_deg_{0.0};
   double expand_lift_position_mm_{0.0};

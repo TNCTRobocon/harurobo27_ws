@@ -69,6 +69,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_gripper_protocol test/test_gripper_protocol.cpp)
   target_include_directories(test_gripper_protocol PRIVATE include)
+
+  ament_add_gtest(test_axis_direction test/test_axis_direction.cpp)
+  target_include_directories(test_axis_direction PRIVATE include)
 endif()
 
 ament_export_include_directories(include)

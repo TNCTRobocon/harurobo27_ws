@@ -81,6 +81,29 @@ A target is retransmitted at `can_command_period_ms` until its feedback is
 within tolerance for `feedback_stable_time_sec`. Each actuator has its own
 timeout.
 
+## Axis direction signs
+
+`config/dice_roller.yaml` provides independent direction signs:
+
+- `rotation_direction_sign`: `1` keeps the existing rotation direction;
+  `-1` reverses it.
+- `lift_direction_sign`: `1` keeps the existing lift direction;
+  `-1` reverses it.
+
+Both parameters accept only integer `1` or `-1`; any other value prevents
+node startup. The sign is applied consistently to feedback and outgoing target
+coordinates. The controller stores feedback and startup origins in logical
+coordinates, adds the configured relative offsets there, then converts targets
+back to the raw STM32/CAN coordinate system before transmission. Thus a
+positive configured offset produces motion in the configured logical direction.
+
+Arrival is checked in the same logical coordinate system using
+`abs(feedback - target) <= tolerance`. Tolerance values remain non-negative
+magnitudes and apply symmetrically on both sides of the target. For example,
+a target of `-100 mm` with a `3 mm` tolerance accepts feedback from `-103 mm`
+through `-97 mm`. Rotation and lift signs are independent. Gripper commands
+and gripper feedback are unaffected.
+
 ## Relative-coordinate origin
 
 After node startup, the first fresh, valid rotation and lift feedback values
