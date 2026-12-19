@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <termios.h>
 #include <unordered_map>
 #include <unistd.h>
 #include <utility>
@@ -1236,7 +1237,7 @@ private:
     return std::filesystem::path(output_directory_);
   }
 
-  bool readTerminalLine(std::string & line)
+  bool readTerminalLine(std::string & line, const std::string & prompt)
   {
     // `ros2 launch` connects a launched node's stdin to an internal pipe and
     // does not forward keyboard input to that pipe. Prefer the controlling
@@ -1263,6 +1264,24 @@ private:
     } input_fd_guard{close_input_fd ? input_fd : -1};
 
     line.clear();
+
+    // A TTY can retain a line typed before this experiment reached its input
+    // prompt. Discard pending terminal input before displaying the prompt so
+    // that only a fresh response can be assigned to this measurement.
+    if (::isatty(input_fd) != 0) {
+      int flush_result = 0;
+      do {
+        flush_result = ::tcflush(input_fd, TCIFLUSH);
+      } while (flush_result < 0 && errno == EINTR);
+
+      if (flush_result < 0) {
+        RCLCPP_ERROR(
+          get_logger(), "Flushing terminal input failed: %s", std::strerror(errno));
+        return false;
+      }
+    }
+
+    std::cout << prompt << std::flush;
     while (!node_shutting_down_.load()) {
       pollfd descriptor{};
       descriptor.fd = input_fd;
@@ -1281,8 +1300,8 @@ private:
       }
 
       if ((descriptor.revents & POLLIN) != 0) {
-        // Read one character at a time so that multiple lines pasted into a
-        // pipe are not consumed and discarded with the first line.
+        // Read one character at a time so that remaining data in a piped
+        // input stream is not consumed and discarded with the first line.
         char character = '\0';
         const ssize_t bytes_read = ::read(input_fd, &character, 1U);
         if (bytes_read == 1) {
@@ -1492,8 +1511,7 @@ private:
     std::string line;
     bool saved = false;
     while (!node_shutting_down_.load()) {
-      std::cout << "飛距離を入力してください [m]: " << std::flush;
-      if (!readTerminalLine(line)) {
+      if (!readTerminalLine(line, "飛距離を入力してください [m]: ")) {
         RCLCPP_WARN(
           get_logger(),
           "Terminal input is unavailable or closed; flight distance was not saved");
@@ -1508,6 +1526,11 @@ private:
         std::cout << "0以上の数値を入力してください（例: 2.35）。\n";
         continue;
       }
+
+      RCLCPP_INFO(
+        get_logger(),
+        "Flight distance accepted: %.6f m for experiment started at %s",
+        distance_m, formatSystemTime(snapshot.action_start_system).c_str());
 
       try {
         saved = appendExperimentSummary(snapshot, distance_m);

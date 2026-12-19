@@ -10,14 +10,14 @@ shoot_belt_sequence:
 
     # 射出アクションの電流指令にランプ制御を適用するか。
     # true: 初期電流から設定した変化率で増加。false: モード切替確認後に最終電流を直接指令。
-    shoot_current_ramp_enabled: false
+    shoot_current_ramp_enabled: true
 
     # 射出開始時の電流指令値 [A]。最終指令値より大きい場合は最終値を初期値として使用する。
-    shoot_current_initial_a: 5.0
+    shoot_current_initial_a: 21.0
 
     # 射出電流の増加速度 [A/s]。実際の経過時間を使って各周期の指令値を更新する。
-    # 例: 5 A から 40 A なら約 0.5 秒で到達する。
-    shoot_current_ramp_rate_a_per_sec: 70.0
+    # 例: 70 Aを設定すると、5 A から 40 A なら約 0.5 秒で到達する。
+    shoot_current_ramp_rate_a_per_sec: 100.0
 
     # 射出シーケンスで許可する電流指令の下限 [A]。
     min_shoot_current_a: 0.1
@@ -70,10 +70,10 @@ shoot_belt_sequence:
     # position: 位置フィードバックが一定時間安定したら原点到達。
     # current: 電流フィードバックの絶対値がしきい値以上で一定時間継続したら原点到達。
     # position_and_current: 位置安定と電流しきい値超過が同時に成立したら原点到達。
-    origin_return_detection_method: position
+    origin_return_detection_method: position_and_current
 
     # current / position_and_current方式で原点到達と判定する電流の絶対値 [A]。
-    origin_return_current_threshold_a: 30.0
+    origin_return_current_threshold_a: 8.0
 
     # current / position_and_current方式で電流しきい値以上が連続する必要時間 [秒]。
     # 0.0 の場合、しきい値以上の電流フィードバックを最初に受信した時点で電流条件が成立する。
@@ -215,10 +215,10 @@ shoot_belt_sequence:
     distance_model_summary_csv: "~/.ros/shoot_belt_measurement/summary.csv"
 
     # 読み込む実験日 (CSV timestampのYYYY-MM-DD部分と完全一致)。
-    distance_model_experiment_date: "2026-12-16"
+    distance_model_experiment_date: "2026-12-19"
 
     # 距離から電流への補間方式: linear または pchip。
-    distance_model_interpolation_method: linear
+    distance_model_interpolation_method: pchip
 
     # 同じ指示電流の測定距離について、中央値からこの距離より大きく離れた値を除外する [m]。
     # 0.0 の場合は外れ値除外を無効にする。
