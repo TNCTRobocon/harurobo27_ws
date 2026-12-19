@@ -112,6 +112,46 @@ TEST(OriginReturnStability, ExcludesMotionBeforeStablePeriod)
   EXPECT_GE(samples.front().first, start + std::chrono::milliseconds(100));
 }
 
+TEST(OriginReturnStability, ZeroStableTimeRequiresTwoPositionSamples)
+{
+  using Clock = std::chrono::steady_clock;
+  std::deque<std::pair<Clock::time_point, double>> samples;
+  const auto start = Clock::time_point{};
+  double observed_range_mm = -1.0;
+
+  samples.emplace_back(start, 10.0);
+  EXPECT_FALSE(shoot_belt::hasStablePositionWindow(
+      samples, start, Clock::duration::zero(), 2.0, observed_range_mm));
+
+  samples.emplace_back(start + std::chrono::milliseconds(1), 11.5);
+  EXPECT_TRUE(shoot_belt::hasStablePositionWindow(
+      samples, start + std::chrono::milliseconds(1),
+      Clock::duration::zero(), 2.0, observed_range_mm));
+  EXPECT_DOUBLE_EQ(observed_range_mm, 1.5);
+}
+
+TEST(OriginReturnStability, ZeroStableTimeRejectsPositionDifferenceAboveTolerance)
+{
+  using Clock = std::chrono::steady_clock;
+  std::deque<std::pair<Clock::time_point, double>> samples;
+  const auto start = Clock::time_point{};
+  double observed_range_mm = -1.0;
+
+  samples.emplace_back(start, 10.0);
+  samples.emplace_back(start + std::chrono::milliseconds(1), 13.0);
+  EXPECT_FALSE(shoot_belt::hasStablePositionWindow(
+      samples, start + std::chrono::milliseconds(1),
+      Clock::duration::zero(), 2.0, observed_range_mm));
+  EXPECT_DOUBLE_EQ(observed_range_mm, 3.0);
+
+  samples.emplace_back(start + std::chrono::milliseconds(2), 14.0);
+  EXPECT_TRUE(shoot_belt::hasStablePositionWindow(
+      samples, start + std::chrono::milliseconds(2),
+      Clock::duration::zero(), 2.0, observed_range_mm));
+  EXPECT_DOUBLE_EQ(observed_range_mm, 1.0);
+  EXPECT_EQ(samples.size(), 2U);
+}
+
 TEST(OriginReturnCurrentDetection, DetectsPositiveAndNegativeCurrent)
 {
   using Clock = std::chrono::steady_clock;

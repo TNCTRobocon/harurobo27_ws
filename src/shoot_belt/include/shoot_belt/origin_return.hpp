@@ -17,10 +17,9 @@ struct OriginReturnWindow
   double upper_mm;
 };
 
-// Keep the sample at or immediately before the beginning of the requested
-// time window. Removing the front sample is allowed only when the *next*
-// sample still spans the complete stable duration with the newest sample.
-// This preserves enough history to evaluate a full rolling window.
+// For a zero duration, compare only the newest two distinct position samples.
+// For a positive duration, preserve the sample at or immediately before the
+// beginning of the requested time window to evaluate a complete rolling window.
 template<typename TimePointT, typename DurationT>
 inline bool hasStablePositionWindow(
   std::deque<std::pair<TimePointT, double>> & samples,
@@ -30,10 +29,28 @@ inline bool hasStablePositionWindow(
   double & observed_range_mm)
 {
   observed_range_mm = std::numeric_limits<double>::infinity();
-  if (samples.empty() || stable_duration <= DurationT::zero() ||
+  if (samples.empty() || stable_duration < DurationT::zero() ||
     !std::isfinite(tolerance_mm) || tolerance_mm < 0.0)
   {
     return false;
+  }
+
+  if (stable_duration == DurationT::zero()) {
+    while (samples.size() > 2U) {
+      samples.pop_front();
+    }
+
+    if (samples.size() < 2U ||
+      samples.back().first <= samples[samples.size() - 2U].first ||
+      !std::isfinite(samples[samples.size() - 2U].second) ||
+      !std::isfinite(samples.back().second))
+    {
+      return false;
+    }
+
+    observed_range_mm = std::abs(
+      samples.back().second - samples[samples.size() - 2U].second);
+    return observed_range_mm <= tolerance_mm;
   }
 
   while (samples.size() > 1U &&

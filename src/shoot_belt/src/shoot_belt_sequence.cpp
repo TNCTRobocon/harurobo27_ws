@@ -560,7 +560,7 @@ private:
       (!origin_return_velocity_ramp_enabled_ &&
       origin_return_velocity_ramp_rate_rad_s2_ < 0.0) ||
       !finite(origin_return_position_stable_time_sec_) ||
-      origin_return_position_stable_time_sec_ <= 0.0 ||
+      origin_return_position_stable_time_sec_ < 0.0 ||
       !finite(origin_return_position_tolerance_mm_) ||
       origin_return_position_tolerance_mm_ <= 0.0 ||
       !finite(origin_reverse_motion_threshold_mm_) ||
