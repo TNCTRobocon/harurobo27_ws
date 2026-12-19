@@ -564,8 +564,7 @@ private:
       !finite(origin_return_position_tolerance_mm_) ||
       origin_return_position_tolerance_mm_ <= 0.0 ||
       !finite(origin_reverse_motion_threshold_mm_) ||
-      origin_reverse_motion_threshold_mm_ <= 0.0 ||
-      origin_reverse_motion_threshold_mm_ > origin_return_position_tolerance_mm_)
+      origin_reverse_motion_threshold_mm_ <= 0.0)
     {
       throw std::invalid_argument(
         "Origin-return velocity and position-stability parameters are invalid");
