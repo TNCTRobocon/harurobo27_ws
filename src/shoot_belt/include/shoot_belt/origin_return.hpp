@@ -78,7 +78,7 @@ public:
     const DurationT & stable_duration)
   {
     if (!std::isfinite(current_a) || !std::isfinite(threshold_a) ||
-      threshold_a <= 0.0 || stable_duration <= DurationT::zero())
+      threshold_a <= 0.0 || stable_duration < DurationT::zero())
     {
       reset();
       return false;

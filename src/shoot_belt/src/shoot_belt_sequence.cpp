@@ -575,13 +575,14 @@ private:
       !finite(origin_return_current_threshold_a_) ||
       origin_return_current_threshold_a_ <= 0.0 ||
       !finite(origin_return_current_stable_time_sec_) ||
-      origin_return_current_stable_time_sec_ <= 0.0 ||
+      origin_return_current_stable_time_sec_ < 0.0 ||
       !finite(current_feedback_timeout_sec_) ||
       current_feedback_timeout_sec_ <= origin_return_current_stable_time_sec_)
     {
       throw std::invalid_argument(
         "Invalid origin-return detection settings: method must be position/current, "
-        "current threshold and stable time must be positive, and current feedback "
+        "current threshold must be positive and stable time must be non-negative, "
+        "and current feedback "
         "timeout must exceed the stable time");
     }
     if (!finite(manual_fixed_bucket_current_a_) ||

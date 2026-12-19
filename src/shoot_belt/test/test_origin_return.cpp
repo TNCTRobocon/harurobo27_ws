@@ -145,6 +145,26 @@ TEST(OriginReturnCurrentDetection, ResetsWhenCurrentDropsBelowThreshold)
       std::chrono::milliseconds(100)));
 }
 
+TEST(OriginReturnCurrentDetection, TriggersOnFirstQualifyingSampleWhenStableTimeIsZero)
+{
+  using Clock = std::chrono::steady_clock;
+  shoot_belt::CurrentThresholdDetector<Clock::time_point, Clock::duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_TRUE(detector.update(start, 7.0, 7.0, Clock::duration::zero()));
+}
+
+TEST(OriginReturnCurrentDetection, ZeroStableTimeStillRequiresThreshold)
+{
+  using Clock = std::chrono::steady_clock;
+  shoot_belt::CurrentThresholdDetector<Clock::time_point, Clock::duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.update(start, 6.9, 7.0, Clock::duration::zero()));
+  EXPECT_TRUE(detector.update(
+      start + std::chrono::milliseconds(1), -7.0, 7.0, Clock::duration::zero()));
+}
+
 TEST(OriginReturnCurrentDetection, DoesNotCountDuplicateSamples)
 {
   using Clock = std::chrono::steady_clock;
