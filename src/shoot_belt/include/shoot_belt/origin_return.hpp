@@ -154,6 +154,85 @@ private:
   TimePointT threshold_start_time_{};
 };
 
+// Combines position stability and absolute-current threshold detection.
+// Each input stream updates only its own condition; isDetected() becomes true
+// only while both most-recent conditions are satisfied. Freshness/timeouts for
+// each stream are enforced by the caller.
+template<typename TimePointT, typename DurationT>
+class PositionAndCurrentDetector
+{
+public:
+  bool updatePosition(
+    const TimePointT & sample_time,
+    double position_mm,
+    const DurationT & stable_duration,
+    double tolerance_mm)
+  {
+    if (have_position_sample_ && sample_time <= last_position_sample_time_) {
+      return isDetected();
+    }
+
+    last_position_sample_time_ = sample_time;
+    have_position_sample_ = true;
+    position_samples_.emplace_back(sample_time, position_mm);
+    position_is_stable_ = hasStablePositionWindow(
+      position_samples_, sample_time, stable_duration, tolerance_mm,
+      position_range_mm_);
+    return isDetected();
+  }
+
+  bool updateCurrent(
+    const TimePointT & sample_time,
+    double current_a,
+    double threshold_a,
+    const DurationT & stable_duration)
+  {
+    if (have_current_sample_ && sample_time <= last_current_sample_time_) {
+      return isDetected();
+    }
+
+    last_current_sample_time_ = sample_time;
+    have_current_sample_ = true;
+    current_is_above_threshold_ = current_detector_.update(
+      sample_time, current_a, threshold_a, stable_duration);
+    return isDetected();
+  }
+
+  bool isDetected() const
+  {
+    return position_is_stable_ && current_is_above_threshold_;
+  }
+
+  double positionRangeMm() const
+  {
+    return position_range_mm_;
+  }
+
+  void reset()
+  {
+    position_samples_.clear();
+    current_detector_.reset();
+    have_position_sample_ = false;
+    have_current_sample_ = false;
+    position_is_stable_ = false;
+    current_is_above_threshold_ = false;
+    last_position_sample_time_ = TimePointT{};
+    last_current_sample_time_ = TimePointT{};
+    position_range_mm_ = std::numeric_limits<double>::infinity();
+  }
+
+private:
+  std::deque<std::pair<TimePointT, double>> position_samples_;
+  CurrentThresholdDetector<TimePointT, DurationT> current_detector_;
+  bool have_position_sample_{false};
+  bool have_current_sample_{false};
+  bool position_is_stable_{false};
+  bool current_is_above_threshold_{false};
+  TimePointT last_position_sample_time_{};
+  TimePointT last_current_sample_time_{};
+  double position_range_mm_{std::numeric_limits<double>::infinity()};
+};
+
 // Select the first non-negative window whose upper edge is not behind the
 // current position. If the current position is already inside a window,
 // that window is returned; a position in a gap selects the next window.

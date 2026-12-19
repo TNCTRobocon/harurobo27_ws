@@ -583,7 +583,8 @@ private:
         "Origin-return velocity, slow-zone, and position-stability parameters are invalid");
     }
     if ((origin_return_detection_method_ != "position" &&
-      origin_return_detection_method_ != "current") ||
+      origin_return_detection_method_ != "current" &&
+      origin_return_detection_method_ != "position_and_current") ||
       !finite(origin_return_current_threshold_a_) ||
       origin_return_current_threshold_a_ <= 0.0 ||
       !finite(origin_return_current_stable_time_sec_) ||
@@ -592,8 +593,9 @@ private:
       current_feedback_timeout_sec_ <= origin_return_current_stable_time_sec_)
     {
       throw std::invalid_argument(
-        "Invalid origin-return detection settings: method must be position/current, "
-        "current threshold must be positive and stable time must be non-negative, "
+        "Invalid origin-return detection settings: method must be position/current/"
+        "position_and_current, current threshold must be positive and stable time "
+        "must be non-negative, "
         "and current feedback "
         "timeout must exceed the stable time");
     }
@@ -2025,6 +2027,8 @@ private:
     std::deque<std::pair<TimePoint, double>> recent_positions;
     shoot_belt::CurrentThresholdDetector<TimePoint, std::chrono::duration<double>>
     current_threshold_detector;
+    shoot_belt::PositionAndCurrentDetector<TimePoint, std::chrono::duration<double>>
+    position_and_current_detector;
     bool reverse_motion_detected = false;
     bool origin_reached = false;
     TimePoint current_monitor_start_time{};
@@ -2059,6 +2063,7 @@ private:
             reverse_motion_detected = true;
             recent_positions.clear();
             current_threshold_detector.reset();
+            position_and_current_detector.reset();
             current_monitor_start_time = Clock::now();
             last_current_time = current_monitor_start_time;
           }
@@ -2086,7 +2091,7 @@ private:
               break;
             }
           }
-        } else {
+        } else if (origin_return_detection_method_ == "current") {
           const auto current_samples =
             getCurrentFeedbackSamplesAfter(last_current_time);
           for (const auto & sample : current_samples) {
@@ -2129,6 +2134,58 @@ private:
             reason = Interrupt::FEEDBACK_TIMEOUT;
             return false;
           }
+        } else {
+          // Combined mode: keep the latest position-stability and current-
+          // threshold conditions independently updated. Either condition
+          // becoming false clears the combined detection state.
+          if (new_position_sample) {
+            position_and_current_detector.updatePosition(
+              feedback.position_time, static_cast<double>(feedback.position),
+              position_stable_duration, origin_return_position_tolerance_mm_);
+          }
+
+          const auto current_samples =
+            getCurrentFeedbackSamplesAfter(last_current_time);
+          for (const auto & sample : current_samples) {
+            if ((sample.first - last_current_time) > current_feedback_timeout) {
+              RCLCPP_ERROR(
+                get_logger(),
+                "Current feedback gap exceeded %.3f s during combined origin detection",
+                current_feedback_timeout_sec_);
+              reason = Interrupt::FEEDBACK_TIMEOUT;
+              return false;
+            }
+
+            last_current_time = sample.first;
+            position_and_current_detector.updateCurrent(
+              sample.first, sample.second,
+              origin_return_current_threshold_a_, current_stable_duration);
+          }
+
+          const auto now = Clock::now();
+          if ((now - last_current_time) > current_feedback_timeout) {
+            RCLCPP_ERROR(
+              get_logger(),
+              "Current feedback timed out during combined origin detection (age %.3f s)",
+              std::chrono::duration<double>(now - last_current_time).count());
+            reason = Interrupt::FEEDBACK_TIMEOUT;
+            return false;
+          }
+
+          if (position_and_current_detector.isDetected()) {
+            origin_reached = true;
+            RCLCPP_INFO(
+              get_logger(),
+              "Origin return stopped by combined position/current feedback: "
+              "position range=%.3f mm (tolerance=%.3f mm, stable=%.3f s), "
+              "absolute current >= %.3f A (stable=%.3f s)",
+              position_and_current_detector.positionRangeMm(),
+              origin_return_position_tolerance_mm_,
+              origin_return_position_stable_time_sec_,
+              origin_return_current_threshold_a_,
+              origin_return_current_stable_time_sec_);
+            break;
+          }
         }
       }
 
@@ -2141,12 +2198,15 @@ private:
         reason = Interrupt::INTERNAL_ERROR;
         return false;
       }
-      const std::string detection_wait_text =
-        origin_return_detection_method_ == "current" ?
-        ("waiting for |current| >= " +
+      const std::string current_wait_text =
+        "waiting for |current| >= " +
         std::to_string(origin_return_current_threshold_a_) + " A continuously for " +
-        std::to_string(origin_return_current_stable_time_sec_) + " s") :
-        "waiting for position stability";
+        std::to_string(origin_return_current_stable_time_sec_) + " s";
+      const std::string detection_wait_text =
+        origin_return_detection_method_ == "current" ? current_wait_text :
+        (origin_return_detection_method_ == "position_and_current" ?
+        ("waiting for position stability AND " + current_wait_text) :
+        "waiting for position stability");
       publishOriginReturnFeedback(
         goal_handle, static_cast<uint8_t>(phase + 1U), 0.90F,
         "Reverse velocity target=" + std::to_string(reverse_target_velocity) +

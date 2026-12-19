@@ -244,3 +244,49 @@ TEST(OriginReturnCurrentDetection, DoesNotCountDuplicateSamples)
       start + std::chrono::milliseconds(100), 8.0, 7.0,
       std::chrono::milliseconds(100)));
 }
+
+TEST(OriginReturnCombinedDetection, RequiresBothPositionAndCurrentConditions)
+{
+  using Clock = std::chrono::steady_clock;
+  using Duration = std::chrono::duration<double>;
+  shoot_belt::PositionAndCurrentDetector<Clock::time_point, Duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.updateCurrent(start, 8.0, 7.0, Duration::zero()));
+  EXPECT_FALSE(detector.updatePosition(start, 10.0, Duration::zero(), 1.0));
+  EXPECT_TRUE(detector.updatePosition(
+      start + std::chrono::milliseconds(10), 10.5, Duration::zero(), 1.0));
+  EXPECT_TRUE(detector.isDetected());
+}
+
+TEST(OriginReturnCombinedDetection, CurrentDropBelowThresholdClearsCombinedCondition)
+{
+  using Clock = std::chrono::steady_clock;
+  using Duration = std::chrono::duration<double>;
+  shoot_belt::PositionAndCurrentDetector<Clock::time_point, Duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.updatePosition(start, 10.0, Duration::zero(), 1.0));
+  EXPECT_FALSE(detector.updateCurrent(start, 8.0, 7.0, Duration::zero()));
+  EXPECT_TRUE(detector.updatePosition(
+      start + std::chrono::milliseconds(10), 10.5, Duration::zero(), 1.0));
+  EXPECT_FALSE(detector.updateCurrent(
+      start + std::chrono::milliseconds(20), 6.9, 7.0, Duration::zero()));
+  EXPECT_FALSE(detector.isDetected());
+}
+
+TEST(OriginReturnCombinedDetection, PositionMovementClearsCombinedCondition)
+{
+  using Clock = std::chrono::steady_clock;
+  using Duration = std::chrono::duration<double>;
+  shoot_belt::PositionAndCurrentDetector<Clock::time_point, Duration> detector;
+  const auto start = Clock::time_point{};
+
+  EXPECT_FALSE(detector.updatePosition(start, 10.0, Duration::zero(), 1.0));
+  EXPECT_FALSE(detector.updateCurrent(start, 8.0, 7.0, Duration::zero()));
+  EXPECT_TRUE(detector.updatePosition(
+      start + std::chrono::milliseconds(10), 10.5, Duration::zero(), 1.0));
+  EXPECT_FALSE(detector.updatePosition(
+      start + std::chrono::milliseconds(20), 13.0, Duration::zero(), 1.0));
+  EXPECT_FALSE(detector.isDetected());
+}

@@ -6,7 +6,7 @@ shoot_belt_sequence:
 
     # 通常の射出シーケンスで使用する最終電流指令値 [A]。
     # min_shoot_current_a ～ max_shoot_current_a の範囲外ではシーケンスを受け付けない。
-    shoot_current_a: 60.0
+    shoot_current_a: 50.0
 
     # 射出アクションの電流指令にランプ制御を適用するか。
     # true: 初期電流から設定した変化率で増加。false: モード切替確認後に最終電流を直接指令。
@@ -40,7 +40,7 @@ shoot_belt_sequence:
 
     # 原点復帰時の正逆方向の最終角速度指令の絶対値 [rad/s]。
     # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
-    origin_return_velocity_rad_s: 20.0
+    origin_return_velocity_rad_s: 15.0
 
     # 原点復帰を開始するときの角速度指令の絶対値 [rad/s]。
     # 最終角速度より大きい場合は最終角速度を初期値として使用する。
@@ -57,33 +57,34 @@ shoot_belt_sequence:
 
     # 負方向への原点復帰で減速区間内に使用する角速度指令の絶対値 [rad/s]。
     # origin_return_velocity_ramp_enabled が true の場合は既存の速度ランプを適用する。
-    origin_return_slow_velocity_rad_s: 5.0
+    origin_return_slow_velocity_rad_s: 15.0
 
     # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
     # 0.0 の場合、連続する最新2点の位置差が許容範囲内なら原点到達と判定する。
     origin_return_position_stable_time_sec: 0.0
 
     # 上記時間内の位置フィードバック最大値－最小値の許容範囲 [mm]。
-    origin_return_position_tolerance_mm: 1.0
+    origin_return_position_tolerance_mm: 2.0
 
     # 原点到達判定方式。
     # position: 位置フィードバックが一定時間安定したら原点到達。
     # current: 電流フィードバックの絶対値がしきい値以上で一定時間継続したら原点到達。
+    # position_and_current: 位置安定と電流しきい値超過が同時に成立したら原点到達。
     origin_return_detection_method: position
 
-    # current方式で原点到達と判定する電流の絶対値 [A]。
+    # current / position_and_current方式で原点到達と判定する電流の絶対値 [A]。
     origin_return_current_threshold_a: 30.0
 
-    # current方式で電流しきい値以上が連続する必要時間 [秒]。
-    # 0.0 の場合、しきい値以上の電流フィードバックを最初に受信した時点で原点到達と判定する。
+    # current / position_and_current方式で電流しきい値以上が連続する必要時間 [秒]。
+    # 0.0 の場合、しきい値以上の電流フィードバックを最初に受信した時点で電流条件が成立する。
     origin_return_current_stable_time_sec: 0.0
 
-    # current方式で使用する電流フィードバックの受信タイムアウト [秒]。
+    # current / position_and_current方式で使用する電流フィードバックの受信タイムアウト [秒]。
     # 継続判定中にこの時間以上フィードバックが途絶えた場合は異常終了する。
     current_feedback_timeout_sec: 3.0
 
     # 逆方向への実移動を検出するため、反転開始位置からこの距離 [mm] 以上変化することを要求する。
-    origin_reverse_motion_threshold_mm: 10.0
+    origin_reverse_motion_threshold_mm: 1.0
 
     # 正方向へ原点復帰窓に到達するまでの最大時間 [秒]。
     origin_approach_timeout_sec: 15.0
