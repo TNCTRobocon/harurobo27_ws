@@ -2,7 +2,7 @@
 <package format="3">
   <name>target_gui</name>
   <version>0.1.0</version>
-  <description>Touch GUI for manual shoot-belt current control.</description>
+  <description>Touch GUI for shoot-belt current and target-distance settings.</description>
   <maintainer email="miquiteru@example.com">miquiteru</maintainer>
   <license>Apache-2.0</license>
 
@@ -12,8 +12,6 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>
   <exec_depend>shoot_belt</exec_depend>
-  <exec_depend>sequence_interfaces</exec_depend>
-  <exec_depend>action_msgs</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

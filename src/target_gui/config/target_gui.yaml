@@ -26,11 +26,7 @@ target_gui:
     # shoot_beltは100 ms周期で状態をpublishする。
     operation_state_timeout_sec: 1.0
 
-    # reload action servers and their latched one-shot permission state.
-    reload_execute_action_name: /reload/execute
-    reload_reset_origin_action_name: /reload/reset_origin
-    reload_ready_topic: /reload/ready
-
+    # RESET uses shoot_belt only; RELOAD is intentionally disabled.
 
     # true: 全画面で起動、false: ウィンドウ表示で起動。
     full_screen: false
