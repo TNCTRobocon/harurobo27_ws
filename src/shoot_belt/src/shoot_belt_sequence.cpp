@@ -85,6 +85,10 @@ public:
       declare_parameter<double>("origin_return_initial_velocity_rad_s", 5.0);
     origin_return_velocity_ramp_rate_rad_s2_ =
       declare_parameter<double>("origin_return_velocity_ramp_rate_rad_s2", 30.0);
+    origin_return_slow_zone_width_mm_ =
+      declare_parameter<double>("origin_return_slow_zone_width_mm", 0.0);
+    origin_return_slow_velocity_rad_s_ =
+      declare_parameter<double>("origin_return_slow_velocity_rad_s", 5.0);
     origin_return_position_stable_time_sec_ =
       declare_parameter<double>("origin_return_position_stable_time_sec", 0.1);
     origin_return_position_tolerance_mm_ =
@@ -261,14 +265,16 @@ public:
       "Ready: action=%s, stop=%s, estop=%s, "
       "reset_origin_service=%s, command_topic=%s. "
       "shoot_current=%.3f A (ramp=%s, initial=%.3f A, rate=%.3f A/s), "
-      "origin_velocity=%.3f rad/s (ramp=%s, initial=%.3f rad/s, rate=%.3f rad/s^2)",
+      "origin_velocity=%.3f rad/s (ramp=%s, initial=%.3f rad/s, rate=%.3f rad/s^2), "
+      "reverse_slow_zone=%.3f mm at %.3f rad/s",
       action_name_.c_str(), stop_topic_.c_str(), emergency_stop_topic_.c_str(),
       reset_origin_service_name_.c_str(), command_topic_.c_str(),
       shoot_current_a_, shoot_current_ramp_enabled_ ? "enabled" : "disabled",
       shoot_current_initial_a_, shoot_current_ramp_rate_a_per_sec_,
       origin_return_velocity_rad_s_,
       origin_return_velocity_ramp_enabled_ ? "enabled" : "disabled",
-      origin_return_initial_velocity_rad_s_, origin_return_velocity_ramp_rate_rad_s2_);
+      origin_return_initial_velocity_rad_s_, origin_return_velocity_ramp_rate_rad_s2_,
+      origin_return_slow_zone_width_mm_, origin_return_slow_velocity_rad_s_);
     if (shoot_current_a_ < min_shoot_current_a_ ||
       shoot_current_a_ > max_shoot_current_a_)
     {
@@ -559,6 +565,13 @@ private:
       origin_return_velocity_ramp_rate_rad_s2_ <= 0.0) ||
       (!origin_return_velocity_ramp_enabled_ &&
       origin_return_velocity_ramp_rate_rad_s2_ < 0.0) ||
+      !finite(origin_return_slow_zone_width_mm_) ||
+      origin_return_slow_zone_width_mm_ < 0.0 ||
+      origin_return_slow_zone_width_mm_ >= origin_return_interval_mm_ ||
+      !finite(origin_return_slow_velocity_rad_s_) ||
+      origin_return_slow_velocity_rad_s_ <= 0.0 ||
+      (origin_return_slow_zone_width_mm_ > 0.0 &&
+      origin_return_slow_velocity_rad_s_ > origin_return_velocity_rad_s_) ||
       !finite(origin_return_position_stable_time_sec_) ||
       origin_return_position_stable_time_sec_ < 0.0 ||
       !finite(origin_return_position_tolerance_mm_) ||
@@ -567,7 +580,7 @@ private:
       origin_reverse_motion_threshold_mm_ <= 0.0)
     {
       throw std::invalid_argument(
-        "Origin-return velocity and position-stability parameters are invalid");
+        "Origin-return velocity, slow-zone, and position-stability parameters are invalid");
     }
     if ((origin_return_detection_method_ != "position" &&
       origin_return_detection_method_ != "current") ||
@@ -1888,6 +1901,13 @@ private:
       origin_return_velocity_ramp_enabled_ ?
       std::min(origin_return_initial_velocity_rad_s_, origin_return_velocity_rad_s_) :
       origin_return_velocity_rad_s_);
+    const bool initially_in_slow_zone = shoot_belt::isInOriginReturnSlowZone(
+      static_cast<double>(feedback.position), origin_return_interval_mm_,
+      origin_return_slow_zone_width_mm_);
+    const float initial_reverse_velocity_magnitude = initially_in_slow_zone ?
+      std::min(initial_velocity_magnitude,
+        static_cast<float>(origin_return_slow_velocity_rad_s_)) :
+      initial_velocity_magnitude;
     const auto approach_deadline = Clock::now() +
       std::chrono::duration<double>(origin_approach_timeout_sec_);
 
@@ -1901,7 +1921,7 @@ private:
     // Start at low speed when ramping is enabled; otherwise preserve the
     // legacy immediate full-speed command. The loops below follow this setting.
     const float initial_velocity = already_in_window ?
-      -initial_velocity_magnitude : initial_velocity_magnitude;
+      -initial_reverse_velocity_magnitude : initial_velocity_magnitude;
     if (!commandVelocityModeAndWait(initial_velocity, goal_handle, phase, reason)) {
       return false;
     }
@@ -2112,7 +2132,12 @@ private:
         }
       }
 
-      if (!publishRampedVelocity(reverse_velocity)) {
+      const bool in_slow_zone = shoot_belt::isInOriginReturnSlowZone(
+        static_cast<double>(feedback.position), origin_return_interval_mm_,
+        origin_return_slow_zone_width_mm_);
+      const float reverse_target_velocity = in_slow_zone ?
+        -static_cast<float>(origin_return_slow_velocity_rad_s_) : reverse_velocity;
+      if (!publishRampedVelocity(reverse_target_velocity)) {
         reason = Interrupt::INTERNAL_ERROR;
         return false;
       }
@@ -2124,9 +2149,10 @@ private:
         "waiting for position stability";
       publishOriginReturnFeedback(
         goal_handle, static_cast<uint8_t>(phase + 1U), 0.90F,
-        "Ramping reverse velocity to " + std::to_string(reverse_velocity) +
+        "Reverse velocity target=" + std::to_string(reverse_target_velocity) +
         " rad/s; commanded=" + std::to_string(commanded_velocity) +
-        " rad/s; " + detection_wait_text);
+        " rad/s; slow_zone=" + (in_slow_zone ? "yes" : "no") +
+        "; " + detection_wait_text);
       std::this_thread::sleep_for(control_period_);
     }
 
@@ -2568,6 +2594,8 @@ private:
   double origin_return_velocity_rad_s_{15.0};
   double origin_return_initial_velocity_rad_s_{5.0};
   double origin_return_velocity_ramp_rate_rad_s2_{30.0};
+  double origin_return_slow_zone_width_mm_{0.0};
+  double origin_return_slow_velocity_rad_s_{5.0};
   double origin_return_position_stable_time_sec_{0.1};
   double origin_return_position_tolerance_mm_{3.0};
   std::string origin_return_detection_method_{"position"};

@@ -47,8 +47,17 @@ shoot_belt_sequence:
     origin_return_initial_velocity_rad_s: 15.0
 
     # 原点復帰時の角速度指令の変化率 [rad/s^2]。
-    # 反転時は現在の指令値から0 rad/sを経由して反対方向へ変化させる。
+    # 反転時や減速区間の進入・退出時に、現在の指令値から目標速度へ変化させる。
     origin_return_velocity_ramp_rate_rad_s2: 20.0
+
+    # 負方向への原点復帰時だけ適用する減速区間の幅 [mm]。
+    # 各 n * origin_return_interval_mm ～ n * origin_return_interval_mm + この値 (n >= 0) を減速する。
+    # 0.0 の場合は減速区間を無効にし、従来どおり一定速度で復帰する。
+    origin_return_slow_zone_width_mm: 0.0
+
+    # 負方向への原点復帰で減速区間内に使用する角速度指令の絶対値 [rad/s]。
+    # origin_return_velocity_ramp_enabled が true の場合は既存の速度ランプを適用する。
+    origin_return_slow_velocity_rad_s: 5.0
 
     # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
     # 0.0 の場合、連続する最新2点の位置差が許容範囲内なら原点到達と判定する。

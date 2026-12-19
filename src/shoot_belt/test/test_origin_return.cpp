@@ -48,6 +48,33 @@ TEST(OriginReturnWindow, RejectsOverlappingWindowDimensions)
     std::invalid_argument);
 }
 
+TEST(OriginReturnSlowZone, DetectsFirstAndLaterIntervalsIncludingBoundaries)
+{
+  constexpr double interval_mm = 1500.0;
+  constexpr double zone_width_mm = 200.0;
+
+  EXPECT_TRUE(shoot_belt::isInOriginReturnSlowZone(0.0, interval_mm, zone_width_mm));
+  EXPECT_TRUE(shoot_belt::isInOriginReturnSlowZone(200.0, interval_mm, zone_width_mm));
+  EXPECT_FALSE(shoot_belt::isInOriginReturnSlowZone(200.001, interval_mm, zone_width_mm));
+
+  EXPECT_TRUE(shoot_belt::isInOriginReturnSlowZone(1500.0, interval_mm, zone_width_mm));
+  EXPECT_TRUE(shoot_belt::isInOriginReturnSlowZone(1600.0, interval_mm, zone_width_mm));
+  EXPECT_TRUE(shoot_belt::isInOriginReturnSlowZone(1700.0, interval_mm, zone_width_mm));
+  EXPECT_FALSE(shoot_belt::isInOriginReturnSlowZone(1700.001, interval_mm, zone_width_mm));
+}
+
+TEST(OriginReturnSlowZone, ZeroWidthDisablesSlowZone)
+{
+  EXPECT_FALSE(shoot_belt::isInOriginReturnSlowZone(100.0, 1500.0, 0.0));
+}
+
+TEST(OriginReturnSlowZone, NegativePositionAndInvalidDimensionsAreOutsideZone)
+{
+  EXPECT_FALSE(shoot_belt::isInOriginReturnSlowZone(-1.0, 1500.0, 200.0));
+  EXPECT_FALSE(shoot_belt::isInOriginReturnSlowZone(100.0, 0.0, 200.0));
+  EXPECT_FALSE(shoot_belt::isInOriginReturnSlowZone(100.0, 1500.0, 1500.0));
+}
+
 
 TEST(OriginReturnStability, DetectsConstantPositionAfterFullStableWindow)
 {

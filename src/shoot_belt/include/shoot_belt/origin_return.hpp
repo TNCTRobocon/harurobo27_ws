@@ -17,6 +17,24 @@ struct OriginReturnWindow
   double upper_mm;
 };
 
+// The slow zone is [n * interval, n * interval + width] for n >= 0.
+// A zero width disables the zone. Negative positions are outside all zones.
+inline bool isInOriginReturnSlowZone(
+  double position_mm,
+  double interval_mm,
+  double zone_width_mm)
+{
+  if (!std::isfinite(position_mm) || !std::isfinite(interval_mm) ||
+    !std::isfinite(zone_width_mm) || position_mm < 0.0 ||
+    interval_mm <= 0.0 || zone_width_mm <= 0.0 || zone_width_mm >= interval_mm)
+  {
+    return false;
+  }
+
+  const double offset_mm = std::fmod(position_mm, interval_mm);
+  return offset_mm <= zone_width_mm;
+}
+
 // For a zero duration, compare only the newest two distinct position samples.
 // For a positive duration, preserve the sample at or immediately before the
 // beginning of the requested time window to evaluate a complete rolling window.
