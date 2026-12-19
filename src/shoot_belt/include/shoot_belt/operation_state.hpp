@@ -6,8 +6,9 @@
 namespace shoot_belt
 {
 
-// A successfully initialized idle controller remains in brake mode.
-constexpr std::uint8_t kReadyControlMode = 3U;
+// A successfully initialized idle controller holds the 0 mm origin in position mode.
+constexpr std::uint8_t kPositionControlMode = 2U;
+constexpr std::uint8_t kReadyControlMode = kPositionControlMode;
 
 enum class OperationState : std::uint8_t
 {

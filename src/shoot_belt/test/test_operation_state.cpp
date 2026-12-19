@@ -14,9 +14,10 @@ TEST(OperationState, NumericValuesRemainStable)
   EXPECT_EQ(static_cast<std::uint8_t>(OperationState::RESET_REQUIRED), 6U);
 }
 
-TEST(OperationState, ReadyControlModeIsBrake)
+TEST(OperationState, ReadyControlModeHoldsZeroPosition)
 {
-  EXPECT_EQ(shoot_belt::kReadyControlMode, 3U);
+  EXPECT_EQ(shoot_belt::kPositionControlMode, 2U);
+  EXPECT_EQ(shoot_belt::kReadyControlMode, 2U);
 }
 
 TEST(OperationState, OnlyReadyAcceptsAction)

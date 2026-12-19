@@ -40,7 +40,7 @@ shoot_belt_sequence:
 
     # 原点復帰時の正逆方向の最終角速度指令の絶対値 [rad/s]。
     # 正方向へ進むときは +値、反転して戻るときは -値を指令する。
-    origin_return_velocity_rad_s: 15.0
+    origin_return_velocity_rad_s: 25.0
 
     # 原点復帰を開始するときの角速度指令の絶対値 [rad/s]。
     # 最終角速度より大きい場合は最終角速度を初期値として使用する。
@@ -52,10 +52,10 @@ shoot_belt_sequence:
 
     # 逆方向へ移動した後、位置フィードバックが安定していると判断する時間 [秒]。
     # 0.0 の場合、連続する最新2点の位置差が許容範囲内なら原点到達と判定する。
-    origin_return_position_stable_time_sec: 0.01
+    origin_return_position_stable_time_sec: 0.0
 
     # 上記時間内の位置フィードバック最大値－最小値の許容範囲 [mm]。
-    origin_return_position_tolerance_mm: 2.0
+    origin_return_position_tolerance_mm: 1.0
 
     # 原点到達判定方式。
     # position: 位置フィードバックが一定時間安定したら原点到達。
@@ -74,7 +74,7 @@ shoot_belt_sequence:
     current_feedback_timeout_sec: 3.0
 
     # 逆方向への実移動を検出するため、反転開始位置からこの距離 [mm] 以上変化することを要求する。
-    origin_reverse_motion_threshold_mm: 10.0
+    origin_reverse_motion_threshold_mm: 1.0
 
     # 正方向へ原点復帰窓に到達するまでの最大時間 [秒]。
     origin_approach_timeout_sec: 15.0
