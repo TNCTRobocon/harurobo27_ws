@@ -430,6 +430,15 @@ class TargetGui(Node):
         if math.isfinite(message.data):
             self.event_queue.put(('target_distance_state', float(message.data)))
 
+    @staticmethod
+    def _format_distance_model_correction(correction_m):
+        # The model applies the correction with the opposite sign to the
+        # operator-facing indication. Normalize rounded negative zero as +0.00.
+        display_value = f'{-correction_m:+.2f}'
+        if display_value == '-0.00':
+            display_value = '+0.00'
+        return f'{display_value}m'
+
     def _on_distance_model_correction_state(self, message):
         if math.isfinite(message.data):
             self.event_queue.put((
@@ -762,7 +771,7 @@ class TargetGui(Node):
                     self.target_distance_var.set(f'{payload:.2f} m')
                 elif event == 'distance_model_correction_state':
                     self.distance_model_correction_var.set(
-                        f'{payload:+.1f}m')
+                        self._format_distance_model_correction(payload))
                 elif event == 'target_distance_result':
                     self.target_distance_request_in_flight = False
                     self._cancel_target_distance_request_timeout()
@@ -788,7 +797,8 @@ class TargetGui(Node):
                     if payload.success:
                         if math.isfinite(payload.correction_m):
                             self.distance_model_correction_var.set(
-                                f'{payload.correction_m:+.1f}m')
+                                self._format_distance_model_correction(
+                                    payload.correction_m))
                         if math.isfinite(payload.current_a):
                             self.current_var.set(f'{payload.current_a:.2f} A')
                         if math.isfinite(payload.target_distance_m):
