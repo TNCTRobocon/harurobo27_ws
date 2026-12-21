@@ -69,6 +69,7 @@ typed feedback topics
 |---|---|---|
 | /shoot_belt/manual_current | shoot_belt/srv/ManualCurrent | 次回のアクションに使用する電流設定値の変更（モーター指令は送らない） |
 | /shoot_belt/target_distance | shoot_belt/srv/TargetDistance | 次回のアクションに使用する目標距離の設定・増減（モーター指令は送らない） |
+| /shoot_belt/distance_model_correction | shoot_belt/srv/DistanceModelCorrection | 校正モデルの全平均距離を1ステップ分だけ加算・減算 |
 | /shoot_belt/reset_origin | std_srvs/srv/Trigger | RESET_REQUIRED/CANCELLED/ERROR/RESET_FAILEDから手動原点初期化を実行 |
 
 ## 電流設定 GUI
@@ -88,6 +89,8 @@ shoot_belt_sequence起動時に distance_model_summary_csv で指定したCSVを
 同じ指示電流の測定距離について、中央値から distance_model_outlier_threshold_m [m] より大きく離れた値を外れ値として除外します。0.0を設定すると外れ値除外を無効にします。外れ値除外後のサンプル数が distance_model_min_samples_per_current 未満の指示電流は補間候補から外します。平均距離が指示電流の増加に対して単調増加する最初の区間だけを使用し、サンプル不足または単調性違反が現れた位置で区間を打ち切ります。区間の後ろにある点を再接続して補間することはありません。
 
 補間方式は distance_model_interpolation_method で `linear` または `pchip` を選択します。デフォルトは形状保持型のPCHIPです。起動時に指示電流ごとの平均距離、外れ値除外後のサンプル数、除外数、モデル採否をターミナルへ表示し、最後に補間に使用可能な指示電流区間と対応する距離範囲を表示します。モデルを読み込めない場合、距離設定は拒否され、固定電流プリセットまたは手動電流設定を選択するまでActionを受け付けません。
+
+距離モデルの「補正+m」「補正-m」は distance_model_correction_step_m [m] ずつ、読み込んだCSVから集計した全指示電流グループの有限な平均距離を一括で平行移動します。補正はメモリ上のモデルにのみ適用し、summary.csvは書き換えません。累積補正量はshoot_belt_sequenceの再起動時に0 mへ戻ります。距離モデルモード中は現在の目標距離に対する基準電流を再計算し、手動電流補正量を維持します。固定電流モード中は固定電流設定値を変更せず、補正後のモデルは次に距離モデルモードへ戻した際に使用します。補正によって平均距離が0以下になる場合や、距離モデルモード中の現在の目標距離が補正後の有効範囲から外れる場合は、校正モデル・電流設定値を変更せず要求を拒否します。実行中Actionは受付時に確定した設定値を引き続き使用します。
 
 /shoot_belt/operation_state (std_msgs/msg/UInt8) はshoot_beltが一元管理し、100 ms周期で通知します。状態コードは0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIREDです。READY以外ではAction Goalを受け付けません。Action正常終了時だけREADYに戻り、CANCEL/STOPではCANCELLED、非常停止・フィードバック異常・その他のAction失敗ではERRORになります。RESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから手動RESETを要求でき、RESET処理中はRESETTINGを維持します。原点初期化と安全確認がすべて成功した場合だけREADY、失敗時はRESET_FAILEDになります。異常状態はフィードバックが回復しただけでは解除されず、手動RESETが必要です。
 

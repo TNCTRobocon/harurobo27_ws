@@ -231,6 +231,44 @@ public:
     return true;
   }
 
+  // Translate every finite group mean and every point used by the
+  // interpolation model. The source CSV is never modified.
+  bool shiftMeanDistances(double delta_m, std::string & error)
+  {
+    error.clear();
+    if (!ready_) {
+      error = "distance model is not ready";
+      return false;
+    }
+    if (!std::isfinite(delta_m)) {
+      error = "distance correction must be finite";
+      return false;
+    }
+
+    for (const auto & entry : entries_) {
+      if (std::isfinite(entry.mean_distance_m) &&
+        !(entry.mean_distance_m + delta_m > 0.0))
+      {
+        error = "correction would make a calibration mean non-positive";
+        return false;
+      }
+    }
+
+    for (auto & entry : entries_) {
+      if (std::isfinite(entry.mean_distance_m)) {
+        entry.mean_distance_m += delta_m;
+      }
+    }
+    for (auto & point : points_) {
+      point.distance_m += delta_m;
+    }
+
+    // A constant translation does not change the curve shape, but recalculating
+    // slopes keeps the model self-consistent and robust to floating-point drift.
+    calculatePchipSlopes();
+    return true;
+  }
+
   bool currentForDistance(double distance_m, double & current_a) const
   {
     if (!ready_ || !std::isfinite(distance_m) ||

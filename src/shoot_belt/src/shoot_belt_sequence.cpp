@@ -22,6 +22,7 @@
 #include "shoot_belt/origin_return.hpp"
 #include "shoot_belt/srv/manual_current.hpp"
 #include "shoot_belt/srv/target_distance.hpp"
+#include "shoot_belt/srv/distance_model_correction.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "std_srvs/srv/trigger.hpp"
@@ -163,6 +164,11 @@ public:
       "target_distance_service_name", "/shoot_belt/target_distance");
     target_distance_state_topic_ = declare_parameter<std::string>(
       "target_distance_state_topic", "/shoot_belt/target_distance_state");
+    distance_model_correction_step_m_ = declare_parameter<double>(
+      "distance_model_correction_step_m", 0.01);
+    distance_model_correction_service_name_ = declare_parameter<std::string>(
+      "distance_model_correction_service_name",
+      "/shoot_belt/distance_model_correction");
     distance_model_summary_csv_ = declare_parameter<std::string>(
       "distance_model_summary_csv", "~/.ros/shoot_belt_measurement/summary.csv");
     distance_model_experiment_date_ = declare_parameter<std::string>(
@@ -243,6 +249,11 @@ public:
     target_distance_service_ = create_service<shoot_belt::srv::TargetDistance>(
       target_distance_service_name_,
       std::bind(&ShootBeltController::handleTargetDistance, this,
+        std::placeholders::_1, std::placeholders::_2));
+    distance_model_correction_service_ =
+      create_service<shoot_belt::srv::DistanceModelCorrection>(
+      distance_model_correction_service_name_,
+      std::bind(&ShootBeltController::handleDistanceModelCorrection, this,
         std::placeholders::_1, std::placeholders::_2));
     reset_origin_service_ = create_service<std_srvs::srv::Trigger>(
       reset_origin_service_name_,
@@ -623,6 +634,8 @@ private:
     }
     if (!finite(target_distance_m_) || !finite(target_distance_min_m_) ||
       !finite(target_distance_max_m_) || !finite(target_distance_step_m_) ||
+      !finite(distance_model_correction_step_m_) ||
+      distance_model_correction_step_m_ <= 0.0 ||
       target_distance_min_m_ < 0.0 ||
       target_distance_max_m_ <= target_distance_min_m_ ||
       target_distance_step_m_ <= 0.0 ||
@@ -864,6 +877,119 @@ private:
       "Target distance %.3f m -> model current %.3f A + offset %.3f A = %.3f A",
       updated_distance_m, updated_base_current_a,
       updated_offset_a, updated_current_a);
+  }
+
+  void handleDistanceModelCorrection(
+    const std::shared_ptr<shoot_belt::srv::DistanceModelCorrection::Request> request,
+    std::shared_ptr<shoot_belt::srv::DistanceModelCorrection::Response> response)
+  {
+    response->success = false;
+    bool publish_current = false;
+    bool distance_mode_active = false;
+    double updated_current_a = 0.0;
+    double applied_delta_m = 0.0;
+
+    {
+      // Serialize model changes with target-distance requests and Action
+      // acceptance. An accepted Action retains its already-frozen setpoint.
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      response->correction_m = distance_model_correction_m_;
+      response->target_distance_m = target_distance_m_;
+      response->current_a = shoot_current_a_;
+
+      if (!distance_model_available_ || !distance_model_.ready()) {
+        response->message = "Distance calibration model is unavailable";
+        return;
+      }
+
+      switch (request->operation) {
+        case shoot_belt::srv::DistanceModelCorrection::Request::INCREASE:
+          applied_delta_m = distance_model_correction_step_m_;
+          break;
+        case shoot_belt::srv::DistanceModelCorrection::Request::DECREASE:
+          applied_delta_m = -distance_model_correction_step_m_;
+          break;
+        default:
+          response->message = "Unknown distance-model correction operation";
+          return;
+      }
+
+      const double new_total_correction_m =
+        distance_model_correction_m_ + applied_delta_m;
+      if (!std::isfinite(new_total_correction_m)) {
+        response->message = "Accumulated distance correction is not finite";
+        return;
+      }
+
+      // Work on a copy so a rejected correction cannot partially modify the
+      // active model or current setpoint.
+      auto updated_model = distance_model_;
+      std::string model_error;
+      if (!updated_model.shiftMeanDistances(applied_delta_m, model_error)) {
+        response->message = "Could not apply distance correction: " + model_error;
+        return;
+      }
+
+      const double effective_min_m = std::max(
+        target_distance_min_m_, updated_model.minDistanceM());
+      const double effective_max_m = std::min(
+        target_distance_max_m_, updated_model.maxDistanceM());
+      if (effective_min_m > effective_max_m ||
+        (distance_current_mode_ &&
+        (target_distance_m_ < effective_min_m ||
+        target_distance_m_ > effective_max_m)))
+      {
+        response->message =
+          "Correction rejected: current target distance would be outside "
+          "the configured/calibrated range [" +
+          std::to_string(effective_min_m) + ", " +
+          std::to_string(effective_max_m) + "] m";
+        return;
+      }
+
+      double updated_base_current_a = model_current_a_;
+      if (distance_current_mode_ &&
+        !updated_model.currentForDistance(target_distance_m_, updated_base_current_a))
+      {
+        response->message =
+          "Correction rejected: could not recalculate current at the current target distance";
+        return;
+      }
+
+      // Commit the model and total offset together. A fixed-current override
+      // remains untouched; the corrected model is used when distance mode is
+      // selected again.
+      distance_model_ = std::move(updated_model);
+      distance_model_correction_m_ = new_total_correction_m;
+      if (distance_current_mode_) {
+        model_current_a_ = updated_base_current_a;
+        shoot_current_a_ = std::clamp(
+          model_current_a_ + manual_current_offset_a_,
+          manual_min_current_a_, manual_max_current_a_);
+        publish_current = true;
+      }
+
+      updated_current_a = shoot_current_a_;
+      distance_mode_active = distance_current_mode_;
+      response->success = true;
+      response->correction_m = distance_model_correction_m_;
+      response->target_distance_m = target_distance_m_;
+      response->current_a = shoot_current_a_;
+      response->message =
+        "All calibration mean distances shifted in memory; source CSV unchanged";
+    }
+
+    if (publish_current) {
+      std_msgs::msg::Float32 current_state;
+      current_state.data = static_cast<float>(updated_current_a);
+      manual_current_state_pub_->publish(current_state);
+    }
+    RCLCPP_INFO(
+      get_logger(),
+      "Distance model correction applied: delta=%+.4f m, total=%+.4f m, "
+      "target=%.3f m, current=%.3f A, distance_mode=%s",
+      applied_delta_m, response->correction_m, response->target_distance_m,
+      response->current_a, distance_mode_active ? "true" : "false");
   }
 
   void updateOperationState()
@@ -2672,6 +2798,8 @@ private:
   double target_distance_min_m_{1.0};
   double target_distance_max_m_{8.0};
   double target_distance_step_m_{0.05};
+  double distance_model_correction_step_m_{0.01};
+  double distance_model_correction_m_{0.0};
   double model_current_a_{0.0};
   double manual_current_offset_a_{0.0};
   double distance_model_outlier_threshold_m_{0.30};
@@ -2705,6 +2833,7 @@ private:
   std::string manual_current_service_name_;
   std::string target_distance_service_name_;
   std::string target_distance_state_topic_;
+  std::string distance_model_correction_service_name_;
   std::string distance_model_summary_csv_;
   std::string distance_model_experiment_date_;
   std::string distance_model_interpolation_method_;
@@ -2728,6 +2857,8 @@ private:
   rclcpp::TimerBase::SharedPtr startup_initialization_timer_;
   rclcpp::Service<shoot_belt::srv::ManualCurrent>::SharedPtr manual_current_service_;
   rclcpp::Service<shoot_belt::srv::TargetDistance>::SharedPtr target_distance_service_;
+  rclcpp::Service<shoot_belt::srv::DistanceModelCorrection>::SharedPtr
+    distance_model_correction_service_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_origin_service_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr position_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr velocity_sub_;

@@ -209,3 +209,44 @@ TEST(DistanceCurrentModel, HalfAmpFilterDisabledKeepsOtherCurrentValues)
   EXPECT_DOUBLE_EQ(entryAt(model, 0).current_a, 10.25);
   EXPECT_DOUBLE_EQ(entryAt(model, 1).current_a, 10.75);
 }
+
+
+TEST(DistanceCurrentModel, ShiftsEveryFiniteMeanAndInterpolationRangeInMemory)
+{
+  TemporaryCsv csv(
+    "timestamp,command_current_a,distance_m\n"
+    "\"2026-12-21 12:00:00.000\",10.0,1.00\n"
+    "\"2026-12-21 12:01:00.000\",10.0,1.01\n"
+    "\"2026-12-21 12:02:00.000\",10.0,1.02\n"
+    "\"2026-12-21 12:03:00.000\",11.0,2.00\n"
+    "\"2026-12-21 12:04:00.000\",11.0,2.01\n"
+    "\"2026-12-21 12:05:00.000\",11.0,2.02\n"
+    "\"2026-12-21 12:06:00.000\",12.0,3.00\n"
+    "\"2026-12-21 12:07:00.000\",12.0,3.01\n"
+    "\"2026-12-21 12:08:00.000\",12.0,3.02\n");
+
+  shoot_belt::DistanceCurrentModel model;
+  std::string error;
+  ASSERT_TRUE(model.load(
+      csv.path(), "2026-12-21", 0.30, 3, "linear", false, error)) << error;
+
+  ASSERT_TRUE(model.shiftMeanDistances(0.25, error)) << error;
+  EXPECT_NEAR(entryAt(model, 0).mean_distance_m, 1.26, 1.0e-12);
+  EXPECT_NEAR(entryAt(model, 1).mean_distance_m, 2.26, 1.0e-12);
+  EXPECT_NEAR(entryAt(model, 2).mean_distance_m, 3.26, 1.0e-12);
+  EXPECT_NEAR(model.minDistanceM(), 1.26, 1.0e-12);
+  EXPECT_NEAR(model.maxDistanceM(), 3.26, 1.0e-12);
+
+  double current = 0.0;
+  ASSERT_TRUE(model.currentForDistance(2.26, current));
+  EXPECT_DOUBLE_EQ(current, 11.0);
+
+  // A rejected shift must leave all values and the interpolation range intact.
+  ASSERT_FALSE(model.shiftMeanDistances(-3.02, error));
+  EXPECT_NEAR(entryAt(model, 0).mean_distance_m, 1.26, 1.0e-12);
+  EXPECT_NEAR(model.minDistanceM(), 1.26, 1.0e-12);
+
+  ASSERT_TRUE(model.shiftMeanDistances(-0.10, error)) << error;
+  EXPECT_NEAR(entryAt(model, 0).mean_distance_m, 1.16, 1.0e-12);
+  EXPECT_NEAR(model.minDistanceM(), 1.16, 1.0e-12);
+}

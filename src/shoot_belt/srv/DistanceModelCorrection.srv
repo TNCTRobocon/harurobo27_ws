@@ -1,0 +1,12 @@
+uint8 INCREASE=1
+uint8 DECREASE=2
+
+uint8 operation
+
+---
+
+bool success
+float64 correction_m
+float64 target_distance_m
+float64 current_a
+string message

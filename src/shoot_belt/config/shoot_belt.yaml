@@ -206,6 +206,11 @@ shoot_belt_sequence:
     # GUIのUP[m] / DOWN[m] 1回あたりの変更量 [m]。
     target_distance_step_m: 0.05
 
+    # 校正モデル内の全平均距離を補正するボタン1回あたりの変更量 [m]。
+    # 補正はメモリ上だけに適用し、CSVは変更しない。ノード再起動で0 mに戻る。
+    distance_model_correction_step_m: 0.01
+    distance_model_correction_service_name: /shoot_belt/distance_model_correction
+
     # 目標距離設定サービスと状態通知トピック。
     target_distance_service_name: /shoot_belt/target_distance
     target_distance_state_topic: /shoot_belt/target_distance_state

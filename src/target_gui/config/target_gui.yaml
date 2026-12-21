@@ -19,14 +19,15 @@ target_gui:
     target_distance_service_name: /shoot_belt/target_distance
     target_distance_state_topic: /shoot_belt/target_distance_state
 
+    # 距離モデル補正サービス。
+    distance_model_correction_service_name: /shoot_belt/distance_model_correction
+
     # 射出Actionの受付状態を受信するトピック名。
     operation_state_topic: /shoot_belt/operation_state
 
     # operation_stateの更新が途絶えた場合にNO LINKとし、RESET等を無効化する時間 [秒]。
     # shoot_beltは100 ms周期で状態をpublishする。
     operation_state_timeout_sec: 1.0
-
-    # RESET uses shoot_belt only; RELOAD is intentionally disabled.
 
     # true: 全画面で起動、false: ウィンドウ表示で起動。
     full_screen: false

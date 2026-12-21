@@ -9,7 +9,8 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
-from shoot_belt.srv import ManualCurrent, TargetDistance
+from shoot_belt.srv import (
+    DistanceModelCorrection, ManualCurrent, TargetDistance)
 
 from std_msgs.msg import Empty, Float32, Float64, UInt8
 
@@ -35,6 +36,9 @@ class TargetGui(Node):
         self.declare_parameter(
             'target_distance_state_topic', '/shoot_belt/target_distance_state')
         self.declare_parameter(
+            'distance_model_correction_service_name',
+            '/shoot_belt/distance_model_correction')
+        self.declare_parameter(
             'operation_state_topic', '/shoot_belt/operation_state')
         self.declare_parameter('operation_state_timeout_sec', 1.0)
         self.declare_parameter('full_screen', True)
@@ -50,6 +54,8 @@ class TargetGui(Node):
             self.get_parameter('target_distance_service_name').value)
         self.target_distance_state_topic = str(
             self.get_parameter('target_distance_state_topic').value)
+        self.distance_model_correction_service_name = str(
+            self.get_parameter('distance_model_correction_service_name').value)
         self.operation_state_topic = str(
             self.get_parameter('operation_state_topic').value)
         self.operation_state_timeout_sec = float(
@@ -70,11 +76,15 @@ class TargetGui(Node):
         self.operation_request_timeout_after_id = None
         self.target_distance_request_in_flight = False
         self.target_distance_request_timeout_after_id = None
+        self.distance_model_correction_request_in_flight = False
+        self.distance_model_correction_timeout_after_id = None
         self.operation_state = None
 
         self.client = self.create_client(ManualCurrent, self.service_name)
         self.target_distance_client = self.create_client(
             TargetDistance, self.target_distance_service_name)
+        self.distance_model_correction_client = self.create_client(
+            DistanceModelCorrection, self.distance_model_correction_service_name)
         self.stop_publisher = self.create_publisher(Empty, self.stop_topic, 10)
         self.reset_origin_client = self.create_client(
             Trigger, self.reset_origin_service_name)
@@ -141,22 +151,43 @@ class TargetGui(Node):
                 pady=(0, 5) if row < 3 else (0, 0))
             self.fixed_buttons.append(button)
 
-        self.reload_button = tk.Button(
-            self.root,
-            text='RELOAD',
-            font=('Sans', 22, 'bold'),
-            bg='#5f6368', fg='white',
-            activebackground='#5f6368', activeforeground='white',
-            disabledforeground='#9aa0a6',
-            relief=tk.FLAT, bd=0, takefocus=False,
-        )
-        self.reload_button.grid(
+        # Use the former lower-left control area for the two distance-model
+        # correction buttons. Both requests are handled by shoot_belt's service.
+        self.correction_frame = tk.Frame(self.root, bg='#202124')
+        self.correction_frame.grid(
             row=1, column=0, sticky='nsew', padx=(10, 5), pady=(5, 10))
-        self.reload_button.configure(state=tk.DISABLED)
+        self.correction_frame.grid_rowconfigure(0, weight=1)
+        self.correction_frame.grid_columnconfigure(0, weight=1, uniform='correction')
+        self.correction_frame.grid_columnconfigure(1, weight=1, uniform='correction')
 
-        # The right-side control area occupies the same root row as the
-        # left manual controls. RELOAD remains visible but is intentionally
-        # disabled because this GUI operates without belt_reload.
+        self.distance_correction_up_button = tk.Button(
+            self.correction_frame,
+            text='補正+m',
+            command=lambda: self._send_distance_model_correction(
+                DistanceModelCorrection.Request.INCREASE),
+            font=('Sans', 22, 'bold'),
+            bg='#36865a', fg='white',
+            activebackground='#49a873', activeforeground='white',
+            disabledforeground='#9aa0a6',
+            relief=tk.FLAT, bd=0, takefocus=False, state=tk.DISABLED,
+        )
+        self.distance_correction_up_button.grid(
+            row=0, column=0, sticky='nsew', padx=(0, 3))
+
+        self.distance_correction_down_button = tk.Button(
+            self.correction_frame,
+            text='補正-m',
+            command=lambda: self._send_distance_model_correction(
+                DistanceModelCorrection.Request.DECREASE),
+            font=('Sans', 22, 'bold'),
+            bg='#a64d4d', fg='white',
+            activebackground='#c76363', activeforeground='white',
+            disabledforeground='#9aa0a6',
+            relief=tk.FLAT, bd=0, takefocus=False, state=tk.DISABLED,
+        )
+        self.distance_correction_down_button.grid(
+            row=0, column=1, sticky='nsew', padx=(3, 0))
+
         self.main_frame = tk.Frame(self.root, bg='#202124')
         self.main_frame.grid(
             row=0, column=1, sticky='nsew', padx=(5, 10), pady=(10, 0))
@@ -364,7 +395,7 @@ class TargetGui(Node):
             f'current_offset_topic={self.current_offset_topic}, '
             f'operation_state_topic={self.operation_state_topic}, '
             f'operation_state_timeout={self.operation_state_timeout_sec:.2f}s, '
-            'RELOAD is disabled; reset uses shoot_belt only')
+            f'distance_correction_service={self.distance_model_correction_service_name}')
 
     def _on_current_state(self, message):
         if math.isfinite(message.data):
@@ -421,13 +452,15 @@ class TargetGui(Node):
 
         self._update_reset_button_state()
         self._update_operation_buttons_state()
+        self._update_distance_correction_buttons_state()
 
     def _update_reset_button_state(self):
         reset_allowed = self.operation_state in (0, 3, 5, 6)
         enabled = (
             not self.operation_state_stale and
             reset_allowed and
-            not self.reset_request_in_flight
+            not self.reset_request_in_flight and
+            not self.distance_model_correction_request_in_flight
         )
         self.reset_button.configure(
             state=tk.NORMAL if enabled else tk.DISABLED)
@@ -484,6 +517,7 @@ class TargetGui(Node):
         """Initialize only shoot_belt; belt_reload is not connected."""
         reset_allowed = self.operation_state in (0, 3, 5, 6)
         if (self.operation_state_stale or self.reset_request_in_flight or
+                self.distance_model_correction_request_in_flight or
                 not reset_allowed):
             return
 
@@ -533,6 +567,7 @@ class TargetGui(Node):
     def _send_operation(self, operation):
         # Do not allow setpoint changes while origin initialization is active.
         if (self.request_in_flight or self.reset_request_in_flight or
+                self.distance_model_correction_request_in_flight or
                 self.operation_state == 4):
             return
         if not self.client.service_is_ready():
@@ -561,7 +596,8 @@ class TargetGui(Node):
     def _send_target_distance(self, operation):
         if (self.operation_state_stale or self.operation_state is None or
                 self.operation_state == 4 or self.reset_request_in_flight or
-                self.target_distance_request_in_flight):
+                self.target_distance_request_in_flight or
+                self.distance_model_correction_request_in_flight):
             return
         if not self.target_distance_client.service_is_ready():
             self.get_logger().warning(
@@ -573,6 +609,7 @@ class TargetGui(Node):
         request.operation = int(operation)
         self.target_distance_request_in_flight = True
         self._update_target_distance_buttons_state()
+        self._update_distance_correction_buttons_state()
         try:
             future = self.target_distance_client.call_async(request)
             future.add_done_callback(self._on_target_distance_done)
@@ -582,6 +619,7 @@ class TargetGui(Node):
             self.target_distance_request_in_flight = False
             self.get_logger().error(f'Target-distance request failed: {exc}')
             self._update_target_distance_buttons_state()
+            self._update_distance_correction_buttons_state()
 
     def _on_target_distance_done(self, future):
         try:
@@ -610,11 +648,81 @@ class TargetGui(Node):
             self.operation_state is not None and
             self.operation_state != 4 and
             not self.reset_request_in_flight and
-            not self.target_distance_request_in_flight
+            not self.target_distance_request_in_flight and
+            not self.distance_model_correction_request_in_flight
         )
         state = tk.NORMAL if enabled else tk.DISABLED
         self.distance_up_button.configure(state=state)
         self.distance_down_button.configure(state=state)
+
+    def _send_distance_model_correction(self, operation):
+        if (self.operation_state_stale or self.operation_state is None or
+                self.operation_state == 4 or self.reset_request_in_flight or
+                self.request_in_flight or self.target_distance_request_in_flight or
+                self.distance_model_correction_request_in_flight):
+            return
+        if not self.distance_model_correction_client.service_is_ready():
+            self.get_logger().warning(
+                'Distance-model correction service is unavailable: '
+                f'{self.distance_model_correction_service_name}')
+            return
+
+        request = DistanceModelCorrection.Request()
+        request.operation = int(operation)
+        self.distance_model_correction_request_in_flight = True
+        self._update_distance_correction_buttons_state()
+        self._update_operation_buttons_state()
+        self._update_target_distance_buttons_state()
+        try:
+            future = self.distance_model_correction_client.call_async(request)
+            future.add_done_callback(self._on_distance_model_correction_done)
+            self.distance_model_correction_timeout_after_id = self.root.after(
+                5000, self._on_distance_model_correction_timeout)
+        except Exception as exc:
+            self.distance_model_correction_request_in_flight = False
+            self.get_logger().error(
+                f'Distance-model correction request failed: {exc}')
+            self._update_distance_correction_buttons_state()
+            self._update_operation_buttons_state()
+            self._update_target_distance_buttons_state()
+
+    def _on_distance_model_correction_done(self, future):
+        try:
+            self.event_queue.put((
+                'distance_model_correction_result', future.result()))
+        except Exception as exc:
+            self.event_queue.put(('distance_model_correction_error', str(exc)))
+
+    def _cancel_distance_model_correction_timeout(self):
+        if self.distance_model_correction_timeout_after_id is not None:
+            try:
+                self.root.after_cancel(
+                    self.distance_model_correction_timeout_after_id)
+            except tk.TclError:
+                pass
+            self.distance_model_correction_timeout_after_id = None
+
+    def _on_distance_model_correction_timeout(self):
+        self.distance_model_correction_timeout_after_id = None
+        if self.distance_model_correction_request_in_flight:
+            self.get_logger().error(
+                'Distance-model correction response has not arrived after '
+                '5 seconds; correction buttons remain disabled until the '
+                'request outcome is known')
+
+    def _update_distance_correction_buttons_state(self):
+        enabled = (
+            not self.operation_state_stale and
+            self.operation_state is not None and
+            self.operation_state != 4 and
+            not self.reset_request_in_flight and
+            not self.request_in_flight and
+            not self.target_distance_request_in_flight and
+            not self.distance_model_correction_request_in_flight
+        )
+        state = tk.NORMAL if enabled else tk.DISABLED
+        self.distance_correction_up_button.configure(state=state)
+        self.distance_correction_down_button.configure(state=state)
 
     def _process_ros_events(self):
         try:
@@ -637,11 +745,41 @@ class TargetGui(Node):
                         self.get_logger().warning(
                             f'Target distance rejected: {payload.message}')
                     self._update_target_distance_buttons_state()
+                    self._update_distance_correction_buttons_state()
                 elif event == 'target_distance_error':
                     self.target_distance_request_in_flight = False
                     self._cancel_target_distance_request_timeout()
                     self.get_logger().error(
                         f'Target-distance service call failed: {payload}')
+                    self._update_target_distance_buttons_state()
+                    self._update_distance_correction_buttons_state()
+                elif event == 'distance_model_correction_result':
+                    self.distance_model_correction_request_in_flight = False
+                    self._cancel_distance_model_correction_timeout()
+                    if payload.success:
+                        if math.isfinite(payload.current_a):
+                            self.current_var.set(f'{payload.current_a:.2f} A')
+                        if math.isfinite(payload.target_distance_m):
+                            self.target_distance_var.set(
+                                f'{payload.target_distance_m:.2f} m')
+                        self.get_logger().info(
+                            'Distance model correction succeeded: '
+                            f'total={payload.correction_m:+.3f} m, '
+                            f'target={payload.target_distance_m:.3f} m, '
+                            f'current={payload.current_a:.2f} A')
+                    else:
+                        self.get_logger().warning(
+                            f'Distance model correction rejected: {payload.message}')
+                    self._update_distance_correction_buttons_state()
+                    self._update_operation_buttons_state()
+                    self._update_target_distance_buttons_state()
+                elif event == 'distance_model_correction_error':
+                    self.distance_model_correction_request_in_flight = False
+                    self._cancel_distance_model_correction_timeout()
+                    self.get_logger().error(
+                        f'Distance-model correction service call failed: {payload}')
+                    self._update_distance_correction_buttons_state()
+                    self._update_operation_buttons_state()
                     self._update_target_distance_buttons_state()
                 elif event == 'operation_state':
                     self._set_operation_state(payload)
@@ -707,12 +845,14 @@ class TargetGui(Node):
             self.operation_state is not None and
             not self.request_in_flight and
             not self.reset_request_in_flight and
+            not self.distance_model_correction_request_in_flight and
             self.operation_state != 4
         )
         state = tk.NORMAL if enabled else tk.DISABLED
         for button in (*self.fixed_buttons, self.up_button, self.down_button):
             button.configure(state=state)
         self._update_target_distance_buttons_state()
+        self._update_distance_correction_buttons_state()
 
     def _cancel_operation_request_timeout(self):
         if self.operation_request_timeout_after_id is not None:
