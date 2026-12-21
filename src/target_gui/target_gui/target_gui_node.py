@@ -162,12 +162,12 @@ class TargetGui(Node):
 
         self.distance_correction_up_button = tk.Button(
             self.correction_frame,
-            text='補正+m',
+            text='補正-m',
             command=lambda: self._send_distance_model_correction(
                 DistanceModelCorrection.Request.INCREASE),
             font=('Sans', 22, 'bold'),
-            bg='#36865a', fg='white',
-            activebackground='#49a873', activeforeground='white',
+            bg='#a64d4d', fg='white',
+            activebackground='#c76363', activeforeground='white',
             disabledforeground='#9aa0a6',
             relief=tk.FLAT, bd=0, takefocus=False, state=tk.DISABLED,
         )
@@ -176,12 +176,12 @@ class TargetGui(Node):
 
         self.distance_correction_down_button = tk.Button(
             self.correction_frame,
-            text='補正-m',
+            text='補正+m',
             command=lambda: self._send_distance_model_correction(
                 DistanceModelCorrection.Request.DECREASE),
             font=('Sans', 22, 'bold'),
-            bg='#a64d4d', fg='white',
-            activebackground='#c76363', activeforeground='white',
+            bg='#36865a', fg='white',
+            activebackground='#49a873', activeforeground='white',
             disabledforeground='#9aa0a6',
             relief=tk.FLAT, bd=0, takefocus=False, state=tk.DISABLED,
         )
