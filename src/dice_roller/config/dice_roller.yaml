@@ -37,7 +37,7 @@ dice_roller_node:
     gripper_timeout_sec: 5.0
     # CAN ID 0x1A2 close command value. Select either 1 or 3.
     # This is the TX command value; closed-state feedback on 0x2A2 remains 1.
-    gripper_close_command: 3
+    gripper_close_command: 1
     # Delay after closed-state feedback is stable, before moving the lift.
     gripper_close_wait_sec: 0.0
 

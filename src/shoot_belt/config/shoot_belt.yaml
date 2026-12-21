@@ -1,31 +1,31 @@
-# ベル直射出制御の設定ファイル
+# ベル直制御の設定ファイル
 
 shoot_belt_sequence:
   ros__parameters:
-    # ===== 射出シーケンス・安全制限 =====
+    # ===== シーケンス・安全制限 =====
 
-    # 通常の射出シーケンスで使用する最終電流指令値 [A]。
+    # 通常のシーケンスで使用する最終電流指令値 [A]。
     # min_shoot_current_a ～ max_shoot_current_a の範囲外ではシーケンスを受け付けない。
     shoot_current_a: 50.0
 
-    # 射出アクションの電流指令にランプ制御を適用するか。
+    # アクションの電流指令にランプ制御を適用するか。
     # true: 初期電流から設定した変化率で増加。false: モード切替確認後に最終電流を直接指令。
     shoot_current_ramp_enabled: true
 
-    # 射出開始時の電流指令値 [A]。最終指令値より大きい場合は最終値を初期値として使用する。
+    # 開始時の電流指令値 [A]。最終指令値より大きい場合は最終値を初期値として使用する。
     shoot_current_initial_a: 21.0
 
-    # 射出電流の増加速度 [A/s]。実際の経過時間を使って各周期の指令値を更新する。
+    # 電流の増加速度 [A/s]。実際の経過時間を使って各周期の指令値を更新する。
     # 例: 70 Aを設定すると、5 A から 40 A なら約 0.5 秒で到達する。
     shoot_current_ramp_rate_a_per_sec: 100.0
 
-    # 射出シーケンスで許可する電流指令の下限 [A]。
+    # シーケンスで許可する電流指令の下限 [A]。
     min_shoot_current_a: 0.1
 
-    # 射出シーケンスで許可する電流指令の上限 [A]。
+    # シーケンスで許可する電流指令の上限 [A]。
     max_shoot_current_a: 50.0
 
-    # 射出時は加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
+    # アクション時は加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
     # 原点復帰時は、各復帰窓の幅としても使用する。
     max_acceleration_distance_mm: 473.0
 
@@ -174,7 +174,7 @@ shoot_belt_sequence:
     # true は停止処理、false は入力解除を表す。解除しても中断した動作は再開しない。
     emergency_stop_topic: /shoot_belt/emergency_stop
 
-    # 射出シーケンスを実行するROS 2 Action名。
+    # シーケンスを実行するROS 2 Action名。
     action_name: /shoot_belt/execute
 
     # ===== 手動電流操作GUI用サービス =====
@@ -192,7 +192,7 @@ shoot_belt_sequence:
     # UP/DOWN補正量 [A] の状態通知トピック。
     manual_current_offset_topic: /shoot_belt/manual_current_offset
 
-    # 射出Actionの受付状態を通知するトピック (std_msgs/UInt8)。
+    # Actionの受付状態を通知するトピック (std_msgs/UInt8)。
     # 0=ERROR、1=RUNNING、2=READY、3=CANCELLED、4=RESETTING、5=RESET_FAILED、6=RESET_REQUIRED。100 ms周期で通知。
     operation_state_topic: /shoot_belt/operation_state
 
@@ -247,7 +247,7 @@ shoot_belt_sequence:
     manual_move_current_a: 25.0
 
     # GUIのUP/DOWN操作1回あたりの電流変更量 [A]。
-    manual_current_step_a: 0.5
+    manual_current_step_a: 0.1
 
     # 手動電流操作で許可する指令値の下限 [A]。
     manual_min_current_a: 3.0

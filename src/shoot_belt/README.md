@@ -59,7 +59,7 @@ typed feedback topics
 | /joy | sensor_msgs/msg/Joy | joy_nodeから受信するジョイスティック入力 |
 | /shoot_belt/stop | std_msgs/msg/Empty | 専用停止要求。ブレーキモード3と0 Aを指令 |
 | /shoot_belt/emergency_stop | std_msgs/msg/Bool | 非常停止状態入力。trueで停止、falseで入力解除。解除後も異常ラッチは維持 |
-| /shoot_belt/execute | sequence_interfaces/action/Sequence | 射出シーケンス |
+| /shoot_belt/execute | sequence_interfaces/action/Sequence | シーケンス |
 
 内部コマンドは単一トピックで送るため、モード・位置・電流の指令順序を維持します。
 
@@ -67,13 +67,13 @@ typed feedback topics
 
 | サービス | 型 | 用途 |
 |---|---|---|
-| /shoot_belt/manual_current | shoot_belt/srv/ManualCurrent | 次回の射出に使用する電流設定値の変更（モーター指令は送らない） |
-| /shoot_belt/target_distance | shoot_belt/srv/TargetDistance | 次回の射出に使用する目標距離の設定・増減（モーター指令は送らない） |
+| /shoot_belt/manual_current | shoot_belt/srv/ManualCurrent | 次回のアクションに使用する電流設定値の変更（モーター指令は送らない） |
+| /shoot_belt/target_distance | shoot_belt/srv/TargetDistance | 次回のアクションに使用する目標距離の設定・増減（モーター指令は送らない） |
 | /shoot_belt/reset_origin | std_srvs/srv/Trigger | RESET_REQUIRED/CANCELLED/ERROR/RESET_FAILEDから手動原点初期化を実行 |
 
 ## 電流設定 GUI
 
-target_guiの /shoot_belt/manual_current サービスは、射出に使用する電流設定値を更新するだけです。「高」「中」「低」ボタンはmanual_bucket_1_current_a、manual_bucket_2_current_a、manual_bucket_3_current_a、「移動」ボタンはmanual_move_current_a（shoot_belt/config/shoot_belt.yaml）の固定電流を設定します。固定プリセット選択後のUP[A]/DOWN[A]は従来どおり電流を直接増減します。距離モデル使用中のUP[A]/DOWN[A]は、補間で得た基準電流に対する手動補正量を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。
+target_guiの /shoot_belt/manual_current サービスは、アクションに使用する電流設定値を更新するだけです。「高」「中」「低」ボタンはmanual_bucket_1_current_a、manual_bucket_2_current_a、manual_bucket_3_current_a、「移動」ボタンはmanual_move_current_a（shoot_belt/config/shoot_belt.yaml）の固定電流を設定します。固定プリセット選択後のUP[A]/DOWN[A]は従来どおり電流を直接増減します。距離モデル使用中のUP[A]/DOWN[A]は、補間で得た基準電流に対する手動補正量を増減します。このサービスは制御モードを切り替えず、電流指令やCANフレームを送信しません。
 
 現在の電流設定値は /shoot_belt/manual_current_state (std_msgs/msg/Float32) で通知します。Actionを受理した時点の電流設定値と目標距離をそのアクション中は固定し、アクション中にGUIで変更した値は次回以降のアクションに使用します。
 
@@ -121,7 +121,7 @@ ros2 run joy joy_node
 
 /shoot_belt/reset_origin (std_srvs/srv/Trigger)から手動初期化を要求します。RESETは起動時の自動座標リセットが終了した後、RESET_REQUIRED、CANCELLED、ERROR、RESET_FAILEDから受け付け、Action実行中・非常停止中・RESET処理中は拒否します。現行target_guiは状態値6=RESET_REQUIREDに未対応のため、起動直後の状態からはGUIのRESETボタンではなくROS 2サービスを直接呼び出してください。コマンドは ros2 service call /shoot_belt/reset_origin std_srvs/srv/Trigger "{}" です。手動RESETとAction正常完了時は、従来どおり速度制御による原点復帰を実行します。原点リセット後はブレーキモード3のまま位置目標0 mmを先行送信し、その後位置制御モード2へ切り替えます。モード2のフィードバックと、切り替え要求後に受信した0 mm付近の位置フィードバックを確認して初期化成功とします。READY中は位置制御モード2で0 mmを保持し、Action開始時のみ電流制御モードへ切り替えます。起動直後の座標リセット中と異常・CANCEL・STOP・非常停止時は従来どおりブレーキモード3を使用します。
 
-通常のActionでは、最初に位置・モードのフィードバックを確認し、電流制御モード0へ切り替えます。電流指令は shoot_current_initial_a から開始し、shoot_current_ramp_rate_a_per_sec [A/s] の傾きで shoot_current_a まで増加させます。目標値が初期値より小さい場合は目標値を初期指令値として使用します。開始位置からの移動距離が max_acceleration_distance_mm に達したら電流を0 Aに即時変更し、ブレーキモード3へ切り替えて0x210の速度フィードバックで停止を確認します。その後、以下の速度制御による原点復帰へ進みます。手動RESETでは射出加速を行わず、最初にブレーキモード3と0x210で停止を確認してから、同じ原点復帰へ進みます。
+通常のActionでは、最初に位置・モードのフィードバックを確認し、電流制御モード0へ切り替えます。電流指令は shoot_current_initial_a から開始し、shoot_current_ramp_rate_a_per_sec [A/s] の傾きで shoot_current_a まで増加させます。目標値が初期値より小さい場合は目標値を初期指令値として使用します。開始位置からの移動距離が max_acceleration_distance_mm に達したら電流を0 Aに即時変更し、ブレーキモード3へ切り替えて0x210の速度フィードバックで停止を確認します。その後、以下の速度制御による原点復帰へ進みます。手動RESETでは加速を行わず、最初にブレーキモード3と0x210で停止を確認してから、同じ原点復帰へ進みます。
 
 ### 速度制御による原点復帰
 
