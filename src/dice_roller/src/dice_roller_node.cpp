@@ -62,6 +62,7 @@ public:
     rotation_timeout_sec_ = declare_parameter<double>("rotation_timeout_sec", 10.0);
     lift_timeout_sec_ = declare_parameter<double>("lift_timeout_sec", 10.0);
     gripper_timeout_sec_ = declare_parameter<double>("gripper_timeout_sec", 5.0);
+    gripper_close_command_ = declare_parameter<int>("gripper_close_command", 3);
     gripper_close_wait_sec_ = declare_parameter<double>("gripper_close_wait_sec", 0.0);
     service_call_timeout_sec_ = declare_parameter<double>("service_call_timeout_sec", 3.0);
 
@@ -118,6 +119,8 @@ public:
       can_rx_topic_.c_str(), can_tx_topic_.c_str(),
       dice_faces_service_name_.c_str(), expand_action_name_.c_str(),
       execute_action_name_.c_str(), start_service_name_.c_str(), end_service_name_.c_str());
+    RCLCPP_INFO(
+      get_logger(), "Gripper close CAN command (ID 0x1A2): %d", gripper_close_command_);
     RCLCPP_INFO(
       get_logger(),
       "Waiting for initial valid rotation/lift feedback to capture the relative-coordinate origin.");
@@ -215,6 +218,9 @@ private:
       gripper_timeout_sec_ <= 0.0)
     {
       throw std::invalid_argument("Timeout parameters must be > 0");
+    }
+    if (gripper_close_command_ != 1 && gripper_close_command_ != 3) {
+      throw std::invalid_argument("gripper_close_command must be either 1 or 3");
     }
     if (!std::isfinite(gripper_close_wait_sec_) || gripper_close_wait_sec_ < 0.0) {
       throw std::invalid_argument("gripper_close_wait_sec must be finite and >= 0");
@@ -601,7 +607,9 @@ private:
 
   bool publish_gripper_command(const uint8_t value)
   {
-    if (!dice_roller::is_valid_gripper_command(value)) {
+    if (!dice_roller::is_valid_gripper_command(
+        value, static_cast<uint8_t>(gripper_close_command_)))
+    {
       request_termination(TerminalStatus::ABORTED, "Refusing to send an invalid gripper command");
       return false;
     }
@@ -638,7 +646,8 @@ private:
       case Actuator::GRIPPER: {
         uint8_t command = 0U;
         if (!dice_roller::gripper_command_for_feedback_target(
-            static_cast<uint8_t>(tracker.target), command))
+            static_cast<uint8_t>(tracker.target),
+            static_cast<uint8_t>(gripper_close_command_), command))
         {
           request_termination(
             TerminalStatus::ABORTED,
@@ -1306,6 +1315,7 @@ private:
   double rotation_timeout_sec_{10.0};
   double lift_timeout_sec_{10.0};
   double gripper_timeout_sec_{5.0};
+  int gripper_close_command_{3};
   double gripper_close_wait_sec_{0.0};
   double service_call_timeout_sec_{3.0};
 
