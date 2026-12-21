@@ -122,8 +122,9 @@ public:
       start_service_name_.c_str());
     RCLCPP_INFO(
       get_logger(),
-      "Watching SocketCAN interface=%s (current ID 0x100, position ID 0x220, "
-      "velocity ID 0x210, temperature ID 0x232)",
+      "Watching SocketCAN interface=%s (command-current ID 0x100, "
+      "feedback-current ID 0x231, position ID 0x220, velocity ID 0x210, "
+      "temperature ID 0x232)",
       can_interface_.c_str());
   }
 
@@ -166,6 +167,10 @@ private:
     double velocity_elapsed_ms{0.0};
     double velocity_rad_s{0.0};
     double velocity_age_ms{0.0};
+    bool have_current_feedback{false};
+    double current_feedback_elapsed_ms{0.0};
+    double current_feedback_a{0.0};
+    double current_feedback_age_ms{0.0};
   };
 
   struct MeasurementSnapshot
@@ -632,6 +637,8 @@ private:
       }
 
       rows_.clear();
+      action_start_ = SteadyTime{};
+      series_recording_started_ = false;
       have_current_can_ = false;
       have_command_current_ = false;
       command_current_a_ = 0.0;
@@ -786,6 +793,7 @@ private:
         action_start_ = series_snapshot_time;
         appendSeriesRowLocked(series_snapshot_time, "action_start");
         action_start_ = SteadyClock::now();
+        series_recording_started_ = true;
         action_start_system_ = SystemClock::now();
 
         // Latch the newest temperature feedback no later than the Action send
@@ -842,7 +850,8 @@ private:
       }
 
       if (frame.can_id != 0x100U && frame.can_id != 0x220U &&
-        frame.can_id != 0x210U && frame.can_id != 0x232U)
+        frame.can_id != 0x210U && frame.can_id != 0x231U &&
+        frame.can_id != 0x232U)
       {
         continue;
       }
@@ -862,10 +871,12 @@ private:
       }
 
       // Timestamp immediately after the SocketCAN receive call returns.
-      // All three signals therefore use the same steady-clock domain.
+      // All feedback signals therefore use the same steady-clock domain.
       const auto receive_time = SteadyClock::now();
       if (frame.can_id == 0x100U) {
         onCurrentCan(value, receive_time);
+      } else if (frame.can_id == 0x231U) {
+        onCurrentFeedback(value, receive_time);
       } else if (frame.can_id == 0x220U) {
         onPosition(value, receive_time);
       } else if (frame.can_id == 0x210U) {
@@ -927,6 +938,24 @@ private:
       action_to_current_can_socketcan_receive_ms_);
   }
 
+  void onCurrentFeedback(float current_a, const SteadyTime & receive_time)
+  {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    latest_current_feedback_.valid = true;
+    latest_current_feedback_.value = current_a;
+    latest_current_feedback_.time = receive_time;
+
+    // Keep the latest value while idle, but only add samples belonging to
+    // the current Action to that Action's time series.
+    if (!measurement_active_ || !series_recording_started_ ||
+      receive_time < action_start_)
+    {
+      return;
+    }
+
+    appendSeriesRowLocked(receive_time, "current");
+  }
+
   void onPosition(float position_mm, const SteadyTime & now)
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
@@ -947,7 +976,9 @@ private:
       return;
     }
 
-    appendSeriesRowLocked(now, "position");
+    if (series_recording_started_) {
+      appendSeriesRowLocked(now, "position");
+    }
     updatePublishBasedPositionChangeLocked(latest_position_);
     const double action_displacement = std::abs(
       static_cast<double>(position_mm) - position_at_action_start_mm_);
@@ -1128,7 +1159,9 @@ private:
 
     max_abs_velocity_rad_s_ = std::max(
       max_abs_velocity_rad_s_, std::abs(static_cast<double>(velocity_rad_s)));
-    appendSeriesRowLocked(now, "velocity");
+    if (series_recording_started_) {
+      appendSeriesRowLocked(now, "velocity");
+    }
     tryCaptureAngularVelocityAtPositionLocked();
   }
 
@@ -1150,6 +1183,19 @@ private:
       row.velocity_elapsed_ms = elapsedMilliseconds(action_start_, latest_velocity_.time);
       row.velocity_rad_s = static_cast<double>(latest_velocity_.value);
       row.velocity_age_ms = elapsedMilliseconds(latest_velocity_.time, now);
+    }
+
+    if (latest_current_feedback_.valid &&
+      latest_current_feedback_.time >= action_start_ &&
+      latest_current_feedback_.time <= now)
+    {
+      row.have_current_feedback = true;
+      row.current_feedback_elapsed_ms = elapsedMilliseconds(
+        action_start_, latest_current_feedback_.time);
+      row.current_feedback_a =
+        static_cast<double>(latest_current_feedback_.value);
+      row.current_feedback_age_ms = elapsedMilliseconds(
+        latest_current_feedback_.time, now);
     }
 
     rows_.push_back(std::move(row));
@@ -1756,7 +1802,9 @@ private:
 
       series << "elapsed_since_action_start_ms,updated_signal,"
              << "position_sample_elapsed_ms,position_mm,position_age_ms,"
-             << "velocity_sample_elapsed_ms,velocity_rad_s,velocity_age_ms\n";
+             << "velocity_sample_elapsed_ms,velocity_rad_s,velocity_age_ms,"
+             << "current_feedback_sample_elapsed_ms,current_feedback_a,"
+             << "current_feedback_age_ms\n";
       series << std::fixed << std::setprecision(6);
       for (const auto & row : snapshot.rows) {
         series << row.elapsed_since_action_ms << ','
@@ -1772,6 +1820,13 @@ private:
         writeOptional(series, row.have_velocity, row.velocity_rad_s);
         series << ',';
         writeOptional(series, row.have_velocity, row.velocity_age_ms);
+        series << ',';
+        writeOptional(series, row.have_current_feedback,
+          row.current_feedback_elapsed_ms);
+        series << ',';
+        writeOptional(series, row.have_current_feedback, row.current_feedback_a);
+        series << ',';
+        writeOptional(series, row.have_current_feedback, row.current_feedback_age_ms);
         series << '\n';
       }
       series.close();
@@ -1840,6 +1895,7 @@ private:
   std::mutex data_mutex_;
   bool waiting_for_action_server_{false};
   bool measurement_active_{false};
+  bool series_recording_started_{false};
   bool goal_accepted_{false};
   bool have_position_at_action_start_{false};
   bool have_velocity_at_action_start_{false};
@@ -1875,6 +1931,7 @@ private:
 
   TimedValue latest_position_;
   TimedValue latest_velocity_;
+  TimedValue latest_current_feedback_;
   TimedValue latest_temperature_;
   std::deque<TimedValue> position_history_;
   std::deque<TimedValue> velocity_history_;
