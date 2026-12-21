@@ -169,6 +169,9 @@ public:
     distance_model_correction_service_name_ = declare_parameter<std::string>(
       "distance_model_correction_service_name",
       "/shoot_belt/distance_model_correction");
+    distance_model_correction_state_topic_ = declare_parameter<std::string>(
+      "distance_model_correction_state_topic",
+      "/shoot_belt/distance_model_correction_state");
     distance_model_summary_csv_ = declare_parameter<std::string>(
       "distance_model_summary_csv", "~/.ros/shoot_belt_measurement/summary.csv");
     distance_model_experiment_date_ = declare_parameter<std::string>(
@@ -199,6 +202,8 @@ public:
       operation_state_topic_, rclcpp::QoS(1).transient_local());
     target_distance_state_pub_ = create_publisher<std_msgs::msg::Float64>(
       target_distance_state_topic_, rclcpp::QoS(1).transient_local());
+    distance_model_correction_state_pub_ = create_publisher<std_msgs::msg::Float64>(
+      distance_model_correction_state_topic_, rclcpp::QoS(1).transient_local());
     operation_state_timer_ = create_wall_timer(
       100ms, std::bind(&ShootBeltController::updateOperationState, this));
 
@@ -262,6 +267,7 @@ public:
       rclcpp::ServicesQoS(), origin_reset_callback_group_);
     publishManualCurrentState();
     publishTargetDistanceState();
+    publishDistanceModelCorrectionState();
 
     action_server_ = rclcpp_action::create_server<Action>(
       this,
@@ -790,6 +796,18 @@ private:
     target_distance_state_pub_->publish(state);
   }
 
+  void publishDistanceModelCorrectionState()
+  {
+    double correction_m = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      correction_m = distance_model_correction_m_;
+    }
+    std_msgs::msg::Float64 state;
+    state.data = correction_m;
+    distance_model_correction_state_pub_->publish(state);
+  }
+
   void handleTargetDistance(
     const std::shared_ptr<shoot_belt::srv::TargetDistance::Request> request,
     std::shared_ptr<shoot_belt::srv::TargetDistance::Response> response)
@@ -983,6 +1001,9 @@ private:
       std_msgs::msg::Float32 current_state;
       current_state.data = static_cast<float>(updated_current_a);
       manual_current_state_pub_->publish(current_state);
+    }
+    if (response->success) {
+      publishDistanceModelCorrectionState();
     }
     RCLCPP_INFO(
       get_logger(),
@@ -2834,6 +2855,7 @@ private:
   std::string target_distance_service_name_;
   std::string target_distance_state_topic_;
   std::string distance_model_correction_service_name_;
+  std::string distance_model_correction_state_topic_;
   std::string distance_model_summary_csv_;
   std::string distance_model_experiment_date_;
   std::string distance_model_interpolation_method_;
@@ -2852,6 +2874,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_state_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr manual_current_offset_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr target_distance_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr
+    distance_model_correction_state_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr operation_state_pub_;
   rclcpp::TimerBase::SharedPtr operation_state_timer_;
   rclcpp::TimerBase::SharedPtr startup_initialization_timer_;

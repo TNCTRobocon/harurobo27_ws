@@ -19,8 +19,9 @@ target_gui:
     target_distance_service_name: /shoot_belt/target_distance
     target_distance_state_topic: /shoot_belt/target_distance_state
 
-    # 距離モデル補正サービス。
+    # 距離モデル補正サービスと、現在の累積補正量 [m] を受信する状態トピック。
     distance_model_correction_service_name: /shoot_belt/distance_model_correction
+    distance_model_correction_state_topic: /shoot_belt/distance_model_correction_state
 
     # 射出Actionの受付状態を受信するトピック名。
     operation_state_topic: /shoot_belt/operation_state

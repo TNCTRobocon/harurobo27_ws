@@ -39,6 +39,9 @@ class TargetGui(Node):
             'distance_model_correction_service_name',
             '/shoot_belt/distance_model_correction')
         self.declare_parameter(
+            'distance_model_correction_state_topic',
+            '/shoot_belt/distance_model_correction_state')
+        self.declare_parameter(
             'operation_state_topic', '/shoot_belt/operation_state')
         self.declare_parameter('operation_state_timeout_sec', 1.0)
         self.declare_parameter('full_screen', True)
@@ -56,6 +59,8 @@ class TargetGui(Node):
             self.get_parameter('target_distance_state_topic').value)
         self.distance_model_correction_service_name = str(
             self.get_parameter('distance_model_correction_service_name').value)
+        self.distance_model_correction_state_topic = str(
+            self.get_parameter('distance_model_correction_state_topic').value)
         self.operation_state_topic = str(
             self.get_parameter('operation_state_topic').value)
         self.operation_state_timeout_sec = float(
@@ -102,6 +107,9 @@ class TargetGui(Node):
         self.target_distance_state_sub = self.create_subscription(
             Float64, self.target_distance_state_topic,
             self._on_target_distance_state, state_qos)
+        self.distance_model_correction_state_sub = self.create_subscription(
+            Float64, self.distance_model_correction_state_topic,
+            self._on_distance_model_correction_state, state_qos)
 
         self.root = tk.Tk()
         self.root.title('Target GUI - 射出電流設定')
@@ -334,8 +342,9 @@ class TargetGui(Node):
             self.footer, bg='#303134')
         self.current_display_frame.grid(
             row=0, column=0, sticky='nsew', padx=(8, 4), pady=4)
-        self.current_display_frame.grid_rowconfigure(0, weight=3)
-        self.current_display_frame.grid_rowconfigure(1, weight=1)
+        self.current_display_frame.grid_rowconfigure(0, weight=4)
+        self.current_display_frame.grid_rowconfigure(1, weight=2)
+        self.current_display_frame.grid_rowconfigure(2, weight=1)
         self.current_display_frame.grid_columnconfigure(0, weight=1)
 
         self.current_var = tk.StringVar(value='--.-- A')
@@ -358,7 +367,19 @@ class TargetGui(Node):
             anchor='center',
         )
         self.current_offset_label.grid(
-            row=1, column=0, sticky='nsew', pady=(0, 4))
+            row=1, column=0, sticky='nsew', pady=(0, 0))
+
+        self.distance_model_correction_var = tk.StringVar(
+            value='補正: --.--- m')
+        self.distance_model_correction_label = tk.Label(
+            self.current_display_frame,
+            textvariable=self.distance_model_correction_var,
+            font=('Sans', 14, 'bold'),
+            fg='#9aa0a6', bg='#303134',
+            anchor='center',
+        )
+        self.distance_model_correction_label.grid(
+            row=2, column=0, sticky='nsew', pady=(0, 3))
 
         self.operation_state_var = tk.StringVar(value='NO LINK')
         self.operation_state_label = tk.Label(
@@ -408,6 +429,11 @@ class TargetGui(Node):
     def _on_target_distance_state(self, message):
         if math.isfinite(message.data):
             self.event_queue.put(('target_distance_state', float(message.data)))
+
+    def _on_distance_model_correction_state(self, message):
+        if math.isfinite(message.data):
+            self.event_queue.put((
+                'distance_model_correction_state', float(message.data)))
 
     def _on_operation_state(self, message):
         # shoot_belt publishes all seven states (0..6) periodically with
@@ -734,6 +760,9 @@ class TargetGui(Node):
                     self.current_offset_var.set(f'{payload:+.1f}')
                 elif event == 'target_distance_state':
                     self.target_distance_var.set(f'{payload:.2f} m')
+                elif event == 'distance_model_correction_state':
+                    self.distance_model_correction_var.set(
+                        f'補正: {payload:+.3f} m')
                 elif event == 'target_distance_result':
                     self.target_distance_request_in_flight = False
                     self._cancel_target_distance_request_timeout()
