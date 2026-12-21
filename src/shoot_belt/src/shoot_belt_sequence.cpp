@@ -808,6 +808,23 @@ private:
     distance_model_correction_state_pub_->publish(state);
   }
 
+  void publishCurrentDisplayState()
+  {
+    double current_a = 0.0;
+    double offset_a = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(goal_mutex_);
+      current_a = shoot_current_a_;
+      offset_a = manual_current_offset_a_;
+    }
+    std_msgs::msg::Float32 current_state;
+    current_state.data = static_cast<float>(current_a);
+    manual_current_state_pub_->publish(current_state);
+    std_msgs::msg::Float32 offset_state;
+    offset_state.data = static_cast<float>(offset_a);
+    manual_current_offset_pub_->publish(offset_state);
+  }
+
   void handleTargetDistance(
     const std::shared_ptr<shoot_belt::srv::TargetDistance::Request> request,
     std::shared_ptr<shoot_belt::srv::TargetDistance::Response> response)
@@ -1063,6 +1080,10 @@ private:
       publishCurrent(0.0F);
     }
     operation_state_pub_->publish(message);
+    // Periodically refresh transient GUI state so late/reconnecting GUI
+    // subscribers do not remain on their placeholder values.
+    publishCurrentDisplayState();
+    publishDistanceModelCorrectionState();
   }
 
   void handleManualCurrent(

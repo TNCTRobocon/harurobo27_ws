@@ -358,7 +358,7 @@ class TargetGui(Node):
         self.current_label.grid(
             row=0, column=0, sticky='nsew', pady=(4, 0))
 
-        self.current_offset_var = tk.StringVar(value='--.-')
+        self.current_offset_var = tk.StringVar(value='--.- A')
         self.current_offset_label = tk.Label(
             self.current_display_frame,
             textvariable=self.current_offset_var,
@@ -370,7 +370,7 @@ class TargetGui(Node):
             row=1, column=0, sticky='nsew', pady=(0, 0))
 
         self.distance_model_correction_var = tk.StringVar(
-            value='補正: --.--- m')
+            value='--.-m')
         self.distance_model_correction_label = tk.Label(
             self.current_display_frame,
             textvariable=self.distance_model_correction_var,
@@ -757,12 +757,12 @@ class TargetGui(Node):
                 if event == 'current_state':
                     self.current_var.set(f'{payload:.2f} A')
                 elif event == 'current_offset':
-                    self.current_offset_var.set(f'{payload:+.1f}')
+                    self.current_offset_var.set(f'{payload:+.1f} A')
                 elif event == 'target_distance_state':
                     self.target_distance_var.set(f'{payload:.2f} m')
                 elif event == 'distance_model_correction_state':
                     self.distance_model_correction_var.set(
-                        f'補正: {payload:+.3f} m')
+                        f'{payload:+.1f}m')
                 elif event == 'target_distance_result':
                     self.target_distance_request_in_flight = False
                     self._cancel_target_distance_request_timeout()
@@ -786,6 +786,9 @@ class TargetGui(Node):
                     self.distance_model_correction_request_in_flight = False
                     self._cancel_distance_model_correction_timeout()
                     if payload.success:
+                        if math.isfinite(payload.correction_m):
+                            self.distance_model_correction_var.set(
+                                f'{payload.correction_m:+.1f}m')
                         if math.isfinite(payload.current_a):
                             self.current_var.set(f'{payload.current_a:.2f} A')
                         if math.isfinite(payload.target_distance_m):
