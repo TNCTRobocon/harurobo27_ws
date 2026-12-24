@@ -29,7 +29,7 @@ dice_roller_node:
     feedback_timeout_sec: 1.0
     feedback_stable_time_sec: 0.0
     rotation_tolerance_deg: 2.0
-    lift_position_tolerance_mm: 2.0
+    lift_position_tolerance_mm: 50.0
 
     # 各アクチュエータの動作タイムアウト時間 [秒]
     rotation_timeout_sec: 10.0

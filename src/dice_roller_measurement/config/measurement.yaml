@@ -1,0 +1,31 @@
+dice_roller_measurement:
+  ros__parameters:
+    # dice_rollerのEXECUTEアクション状態トピック
+    execute_status_topic: /dice_roller/execute/_action/status
+    # dice_rollerのEXECUTEアクションフィードバックトピック
+    execute_feedback_topic: /dice_roller/execute/_action/feedback
+
+    # dice_rollerのEXPANDアクション状態トピック
+    expand_status_topic: /dice_roller/expand/_action/status
+    # dice_rollerのEXPANDアクションフィードバックトピック
+    expand_feedback_topic: /dice_roller/expand/_action/feedback
+
+    # CAN送受信トピック
+    can_rx_topic: /can_rx
+    can_tx_topic: /can_tx
+
+    # 許容誤差を実行中のdice_rollerノードから取得するためのノード名
+    controller_node_name: /dice_roller_node
+    # 実行中ノードから許容誤差を取得できない場合に使用する代替値
+    fallback_rotation_tolerance_deg: 2.0
+    fallback_lift_position_tolerance_mm: 50.0
+    # 許容誤差パラメータを問い合わせる周期 [秒]
+    parameter_query_period_sec: 1.0
+
+    # 回転開始を検出する角度変化量 [deg]
+    rotation_motion_threshold_deg: 0.5
+    # 昇降開始を検出する位置変化量 [mm]
+    lift_motion_threshold_mm: 1.0
+
+    # CSV保存先
+    output_directory: "~/.ros/dice_roller_measurement"
