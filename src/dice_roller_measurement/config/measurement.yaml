@@ -22,6 +22,13 @@ dice_roller_measurement:
     # 許容誤差パラメータを問い合わせる周期 [秒]
     parameter_query_period_sec: 1.0
 
+    # CANフレームのheader.stampをイベント発生時刻として使用する最大許容差 [秒]
+    # 0またはPC時刻との差がこの値を超えるheader.stampは使用せず、受信時刻を使用する
+    max_header_stamp_age_sec: 10.0
+
+    # アクション終了検出後、キューに残っているCANフィードバックを記録する猶予時間 [秒]
+    finalize_grace_period_sec: 0.30
+
     # 回転開始を検出する角度変化量 [deg]
     rotation_motion_threshold_deg: 0.5
     # 昇降開始を検出する位置変化量 [mm]

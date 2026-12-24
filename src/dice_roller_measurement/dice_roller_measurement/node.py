@@ -4,7 +4,9 @@
 import csv
 import math
 import os
+import queue
 import struct
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -71,6 +73,8 @@ SUMMARY_FIELDS = [
     "lift_reached_to_rotation_phase_ms",
     "rotation_phase_to_can_tx_ms", "rotation_can_tx_to_motion_ms",
     "rotation_motion_to_reached_ms",
+    "can_rx_callback_delay_median_ms", "can_rx_callback_delay_p95_ms",
+    "can_rx_callback_delay_max_ms",
     "rotation_tolerance_deg", "lift_position_tolerance_mm",
     "tolerance_source", "rotation_motion_threshold_deg", "lift_motion_threshold_mm",
     "phase_1_expand_ms", "phase_2_close_gripper_ms", "phase_3_lift_ms",
@@ -87,6 +91,7 @@ SUMMARY_FIELDS = [
 class AxisStage:
     target: Optional[float] = None
     baseline: Optional[float] = None
+    baseline_ns: Optional[int] = None
     target_tx_ns: Optional[int] = None
     motion_ns: Optional[int] = None
     reached_ns: Optional[int] = None
@@ -127,6 +132,8 @@ class ActionSession:
     tolerance_source_snapshot: str = "measurement_yaml_fallback"
     rotation_motion_threshold_snapshot: float = 0.5
     lift_motion_threshold_snapshot: float = 1.0
+    finalize_after_steady_ns: Optional[int] = None
+    can_rx_callback_delays_ms: list = field(default_factory=list)
 
 
 class DiceRollerMeasurementNode(Node):
@@ -146,6 +153,8 @@ class DiceRollerMeasurementNode(Node):
         self.declare_parameter("lift_motion_threshold_mm", 1.0)
         self.declare_parameter("fallback_rotation_tolerance_deg", 2.0)
         self.declare_parameter("fallback_lift_position_tolerance_mm", 3.0)
+        self.declare_parameter("max_header_stamp_age_sec", 10.0)
+        self.declare_parameter("finalize_grace_period_sec", 0.30)
 
         self.execute_status_topic = str(self.get_parameter("execute_status_topic").value)
         self.execute_feedback_topic = str(self.get_parameter("execute_feedback_topic").value)
@@ -169,6 +178,17 @@ class DiceRollerMeasurementNode(Node):
             self.get_parameter("fallback_rotation_tolerance_deg").value)
         self.lift_tolerance = float(
             self.get_parameter("fallback_lift_position_tolerance_mm").value)
+        self.max_header_stamp_age_sec = float(
+            self.get_parameter("max_header_stamp_age_sec").value)
+        self.finalize_grace_period_sec = float(
+            self.get_parameter("finalize_grace_period_sec").value)
+
+        if (not math.isfinite(self.max_header_stamp_age_sec) or
+                self.max_header_stamp_age_sec <= 0.0):
+            raise ValueError("max_header_stamp_age_sec must be finite and greater than zero")
+        if (not math.isfinite(self.finalize_grace_period_sec) or
+                self.finalize_grace_period_sec < 0.0):
+            raise ValueError("finalize_grace_period_sec must be finite and non-negative")
 
         if self.rotation_motion_threshold <= 0.0 or self.lift_motion_threshold <= 0.0:
             raise ValueError("Motion detection thresholds must be greater than zero")
@@ -177,7 +197,13 @@ class DiceRollerMeasurementNode(Node):
 
         self.sessions: Dict[str, ActionSession] = {}
         self.latest_feedback: Dict[int, float] = {}
+        self.latest_feedback_steady_ns: Dict[int, int] = {}
         self.latest_gripper_state: Optional[int] = None
+        self._bad_header_stamp_warned = False
+        self._write_queue = queue.Queue()
+        self._writer_thread = threading.Thread(
+            target=self._writer_loop, name="dice-measurement-csv-writer", daemon=True)
+        self._writer_thread.start()
         self.parameter_request_pending = False
         self.parameter_values_loaded = False
         self.tolerance_source = "measurement_yaml_fallback"
@@ -221,7 +247,7 @@ class DiceRollerMeasurementNode(Node):
         if query_period <= 0.0:
             raise ValueError("parameter_query_period_sec must be greater than zero")
         self.parameter_timer = self.create_timer(query_period, self._query_controller_parameters)
-        self.flush_timer = self.create_timer(0.25, self._flush_event_files)
+        self.finalize_timer = self.create_timer(0.01, self._finalize_ready_sessions)
 
         self._ensure_summary_header()
         self.get_logger().info(
@@ -268,6 +294,32 @@ class DiceRollerMeasurementNode(Node):
         stamp = frame.header.stamp
         return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
+    def _frame_event_time(self, frame):
+        """Map the frame's source timestamp to both wall and monotonic time.
+
+        ROS CAN frames are stamped by their publisher. Using callback time here
+        includes executor/queue delay in the measured actuator latency.
+        """
+        callback_system_ns, callback_steady_ns = self._now()
+        header_ns = self._header_stamp_ns(frame)
+        if header_ns > 0:
+            age_ns = callback_system_ns - header_ns
+            if abs(age_ns) <= self.max_header_stamp_age_sec * 1_000_000_000:
+                return (
+                    header_ns,
+                    callback_steady_ns - age_ns,
+                    header_ns,
+                    "header_stamp",
+                    age_ns / 1_000_000.0,
+                )
+
+        if not self._bad_header_stamp_warned:
+            self.get_logger().warning(
+                "CAN header.stamp is zero or outside the allowed clock range; "
+                "falling back to callback timestamps")
+            self._bad_header_stamp_warned = True
+        return callback_system_ns, callback_steady_ns, header_ns, "callback_fallback", ""
+
     def _ensure_summary_header(self):
         if self.summary_path.exists() and self.summary_path.stat().st_size > 0:
             with self.summary_path.open("r", newline="", encoding="utf-8") as stream:
@@ -310,6 +362,7 @@ class DiceRollerMeasurementNode(Node):
                 "steady_time_ns", "elapsed_since_first_observation_ms",
                 "action_type", "goal_uuid", "phase", "phase_name", "topic",
                 "can_id", "can_data_hex", "header_stamp_ns",
+                "timestamp_source", "callback_delay_ms",
                 "decoded_value", "status", "detail",
             ],
         )
@@ -346,7 +399,8 @@ class DiceRollerMeasurementNode(Node):
     def _event(
         self, session, event, system_ns, steady_ns, topic="", phase=None,
         phase_name="", can_id="", can_data_hex="", header_stamp_ns="",
-        decoded_value="", status="", detail="",
+        decoded_value="", status="", detail="", timestamp_source="",
+        callback_delay_ms="",
     ):
         row = {
             "event_index": getattr(session, "_event_index", 0) + 1,
@@ -364,20 +418,78 @@ class DiceRollerMeasurementNode(Node):
             "can_id": can_id,
             "can_data_hex": can_data_hex,
             "header_stamp_ns": header_stamp_ns,
+            "timestamp_source": timestamp_source,
+            "callback_delay_ms": callback_delay_ms,
             "decoded_value": decoded_value,
             "status": status,
             "detail": detail,
         }
-        session.event_writer.writerow(row)
-        session._event_index = row["event_index"]
-        # Avoid synchronous disk flushes on every high-rate CAN feedback frame.
-        if row["event_index"] % 64 == 0:
-            session.event_file.flush()
+        # CSV serialization and disk I/O happen on a worker thread so high-rate
+        # CAN callbacks only enqueue compact rows and return promptly.
+        self._write_queue.put(("row", session.event_file, session.event_writer, row))
 
-    def _flush_event_files(self):
-        for session in list(self.sessions.values()):
-            if not session.event_file.closed:
-                session.event_file.flush()
+    def _writer_loop(self):
+        open_files = set()
+        write_counts = {}
+        while True:
+            try:
+                item = self._write_queue.get(timeout=0.1)
+            except queue.Empty:
+                for stream in tuple(open_files):
+                    try:
+                        stream.flush()
+                    except OSError as error:
+                        self.get_logger().error("CSV periodic flush failed: %s" % error)
+                continue
+
+            try:
+                if item is None:
+                    break
+                kind = item[0]
+                if kind == "row":
+                    _, stream, writer, row = item
+                    writer.writerow(row)
+                    open_files.add(stream)
+                    write_counts[stream] = write_counts.get(stream, 0) + 1
+                    if write_counts[stream] >= 256:
+                        stream.flush()
+                        write_counts[stream] = 0
+                elif kind == "finalize":
+                    _, stream, summary_row = item
+                    if stream in open_files:
+                        stream.flush()
+                        stream.close()
+                        open_files.discard(stream)
+                        write_counts.pop(stream, None)
+                    # Publish the summary row only after every event for this
+                    # action has been written and its event file is closed.
+                    with self.summary_path.open("a", newline="", encoding="utf-8") as summary:
+                        writer = csv.DictWriter(summary, fieldnames=SUMMARY_FIELDS)
+                        writer.writerow(summary_row)
+                        summary.flush()
+                        os.fsync(summary.fileno())
+            except Exception as error:
+                self.get_logger().error("CSV writer failed: %s" % error)
+            finally:
+                self._write_queue.task_done()
+
+        for stream in tuple(open_files):
+            try:
+                stream.flush()
+                stream.close()
+            except OSError as error:
+                self.get_logger().error("CSV close failed: %s" % error)
+
+    @staticmethod
+    def _session_accepts_can_event(session, event_steady_ns):
+        # Do not attach delayed frames from a previous action to a new session,
+        # or frames from a later action to a session in its drain window.
+        if event_steady_ns < session.first_observed_steady_ns:
+            return False
+        if (session.terminal_steady_ns is not None and
+                event_steady_ns > session.terminal_steady_ns):
+            return False
+        return True
 
     def _mark(self, session, name, system_ns, steady_ns):
         session.markers_system_ns.setdefault(name, system_ns)
@@ -439,7 +551,10 @@ class DiceRollerMeasurementNode(Node):
                         topic=self.execute_status_topic if action_type == "execute"
                         else self.expand_status_topic,
                         status=session.terminal_status)
-                    self._finalize_session(session)
+                    # Allow already-published CAN samples to drain from the
+                    # subscription queue before closing this action's event file.
+                    session.finalize_after_steady_ns = (
+                        steady_ns + int(self.finalize_grace_period_sec * 1_000_000_000))
 
     def _phase_name(self, action_type, phase):
         if action_type == "execute":
@@ -447,8 +562,10 @@ class DiceRollerMeasurementNode(Node):
         return {0: "idle", 1: "expand_all"}.get(phase, "unknown_%d" % phase)
 
     def _reset_axis_stage(self, session, tx_id, rx_id):
+        baseline_time = self.latest_feedback_steady_ns.get(rx_id)
         session.axis_stages[tx_id] = AxisStage(
-            baseline=self.latest_feedback.get(rx_id))
+            baseline=self.latest_feedback.get(rx_id),
+            baseline_ns=baseline_time)
 
     def _on_feedback(self, action_type, message):
         system_ns, steady_ns = self._now()
@@ -500,26 +617,35 @@ class DiceRollerMeasurementNode(Node):
         can_id = int(frame.id)
         if can_id not in (0x1A0, 0x1A1, 0x1A2):
             return
-        system_ns, steady_ns = self._now()
+        system_ns, steady_ns, header_ns, timestamp_source, callback_delay_ms = (
+            self._frame_event_time(frame))
         raw = bytes(frame.data[:frame.dlc])
         value = self._decode_float(frame) if can_id in (0x1A0, 0x1A1) else (
             int(raw[0]) if raw else None)
         for session in list(self.sessions.values()):
+            if not self._session_accepts_can_event(session, steady_ns):
+                continue
             session.first_can_tx_steady_ns.setdefault(can_id, steady_ns)
             self._event(
                 session, "can_tx", system_ns, steady_ns,
                 topic=self.can_tx_topic, can_id="0x%03X" % can_id,
-                can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                decoded_value="" if value is None else value)
+                can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                decoded_value="" if value is None else value,
+                timestamp_source=timestamp_source, callback_delay_ms=callback_delay_ms)
 
             if can_id in (0x1A0, 0x1A1) and value is not None:
                 rx_id = 0x2A0 if can_id == 0x1A0 else 0x2A1
-                stage = session.axis_stages.setdefault(
-                    can_id, AxisStage(baseline=self.latest_feedback.get(rx_id)))
+                stage = session.axis_stages.setdefault(can_id, AxisStage())
                 is_new_target = stage.target is None or abs(float(value) - stage.target) > 1e-6
                 if is_new_target:
+                    feedback_ns = self.latest_feedback_steady_ns.get(rx_id)
+                    if feedback_ns is not None and feedback_ns <= steady_ns:
+                        stage.baseline = self.latest_feedback.get(rx_id)
+                        stage.baseline_ns = feedback_ns
+                    else:
+                        stage.baseline = None
+                        stage.baseline_ns = None
                     stage.target = float(value)
-                    stage.baseline = self.latest_feedback.get(rx_id)
                     stage.target_tx_ns = steady_ns
                     stage.motion_ns = None
                     stage.reached_ns = None
@@ -528,8 +654,9 @@ class DiceRollerMeasurementNode(Node):
                     self._event(
                         session, "axis_target_command", system_ns, steady_ns,
                         topic=self.can_tx_topic, can_id="0x%03X" % can_id,
-                        can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                        decoded_value=float(value),
+                        can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                        decoded_value=float(value), timestamp_source=timestamp_source,
+                        callback_delay_ms=callback_delay_ms,
                         detail="baseline=%s" % stage.baseline)
             elif can_id == 0x1A2 and value is not None:
                 expected_state = 0 if int(value) == 0 else 1
@@ -545,7 +672,8 @@ class DiceRollerMeasurementNode(Node):
         can_id = int(frame.id)
         if can_id not in (0x2A0, 0x2A1, 0x2A2):
             return
-        system_ns, steady_ns = self._now()
+        system_ns, steady_ns, header_ns, timestamp_source, callback_delay_ms = (
+            self._frame_event_time(frame))
         raw = bytes(frame.data[:frame.dlc])
         if can_id in (0x2A0, 0x2A1):
             value = self._decode_float(frame)
@@ -555,28 +683,42 @@ class DiceRollerMeasurementNode(Node):
             if not raw:
                 return
             value = int(raw[0])
-        self.latest_feedback[can_id] = float(value)
+        previous_feedback_ns = self.latest_feedback_steady_ns.get(can_id)
+        if previous_feedback_ns is None or steady_ns >= previous_feedback_ns:
+            self.latest_feedback[can_id] = float(value)
+            self.latest_feedback_steady_ns[can_id] = steady_ns
 
         for session in list(self.sessions.values()):
+            if not self._session_accepts_can_event(session, steady_ns):
+                continue
             self._event(
                 session, "can_rx", system_ns, steady_ns,
                 topic=self.can_rx_topic, can_id="0x%03X" % can_id,
-                can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                decoded_value=value)
+                can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                decoded_value=value, timestamp_source=timestamp_source,
+                callback_delay_ms=callback_delay_ms)
 
+            if (can_id in (0x2A0, 0x2A1) and
+                    callback_delay_ms != "" and math.isfinite(float(callback_delay_ms))):
+                session.can_rx_callback_delays_ms.append(float(callback_delay_ms))
             if can_id in (0x2A0, 0x2A1):
                 tx_id = 0x1A0 if can_id == 0x2A0 else 0x1A1
                 stage = session.axis_stages.get(tx_id)
-                if stage is None or stage.target is None:
+                if (stage is None or stage.target is None or
+                        stage.target_tx_ns is None or steady_ns < stage.target_tx_ns):
+                    # A queued feedback frame may be delivered after its target
+                    # command callback even though its source timestamp is older.
                     continue
                 if stage.baseline is None:
                     stage.baseline = float(value)
+                    stage.baseline_ns = steady_ns
                     self._event(
                         session, "axis_motion_baseline_captured", system_ns, steady_ns,
                         topic=self.can_rx_topic, can_id="0x%03X" % can_id,
-                        can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                        decoded_value=value,
-                        detail="First feedback sample after target command")
+                        can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                        decoded_value=value, timestamp_source=timestamp_source,
+                        callback_delay_ms=callback_delay_ms,
+                        detail="First feedback sample at or after target command")
                 threshold = (self.rotation_motion_threshold if can_id == 0x2A0
                              else self.lift_motion_threshold)
                 tolerance = self.rotation_tolerance if can_id == 0x2A0 else self.lift_tolerance
@@ -589,8 +731,9 @@ class DiceRollerMeasurementNode(Node):
                     self._event(
                         session, "axis_motion_started", system_ns, steady_ns,
                         topic=self.can_rx_topic, can_id="0x%03X" % can_id,
-                        can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                        decoded_value=value,
+                        can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                        decoded_value=value, timestamp_source=timestamp_source,
+                        callback_delay_ms=callback_delay_ms,
                         detail="%s; baseline=%s; threshold=%s" %
                         (axis, stage.baseline, threshold))
 
@@ -601,8 +744,9 @@ class DiceRollerMeasurementNode(Node):
                     self._event(
                         session, "axis_target_entered_tolerance", system_ns, steady_ns,
                         topic=self.can_rx_topic, can_id="0x%03X" % can_id,
-                        can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                        decoded_value=value,
+                        can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                        decoded_value=value, timestamp_source=timestamp_source,
+                        callback_delay_ms=callback_delay_ms,
                         detail="%s; target=%s; tolerance=%s" %
                         (axis, stage.target, tolerance))
 
@@ -614,8 +758,9 @@ class DiceRollerMeasurementNode(Node):
                         self._event(
                             session, "gripper_closed_feedback_confirmed", system_ns, steady_ns,
                             topic=self.can_rx_topic, can_id="0x2A2",
-                            can_data_hex=raw.hex(), header_stamp_ns=self._header_stamp_ns(frame),
-                            decoded_value=value)
+                            can_data_hex=raw.hex(), header_stamp_ns=header_ns,
+                            decoded_value=value, timestamp_source=timestamp_source,
+                            callback_delay_ms=callback_delay_ms)
 
     def _query_controller_parameters(self):
         if self.parameter_values_loaded or self.parameter_request_pending:
@@ -652,6 +797,14 @@ class DiceRollerMeasurementNode(Node):
             self.get_logger().warning(
                 "Could not read dice_roller tolerances; using measurement.yaml fallback: %s" %
                 error)
+
+    @staticmethod
+    def _percentile(values, percentile):
+        if not values:
+            return ""
+        ordered = sorted(values)
+        index = int(round((len(ordered) - 1) * percentile))
+        return round(ordered[index], 3)
 
     def _phase_duration_ms(self, session, phase):
         for index, item in enumerate(session.phase_history):
@@ -705,6 +858,13 @@ class DiceRollerMeasurementNode(Node):
                 session, "rotation_motion", "rotation_target_tx"),
             "rotation_motion_to_reached_ms": self._marker_elapsed_ms(
                 session, "rotation_reached", "rotation_motion"),
+            "can_rx_callback_delay_median_ms": self._percentile(
+                session.can_rx_callback_delays_ms, 0.50),
+            "can_rx_callback_delay_p95_ms": self._percentile(
+                session.can_rx_callback_delays_ms, 0.95),
+            "can_rx_callback_delay_max_ms": (
+                round(max(session.can_rx_callback_delays_ms), 3)
+                if session.can_rx_callback_delays_ms else ""),
             "rotation_tolerance_deg": session.rotation_tolerance_snapshot,
             "lift_position_tolerance_mm": session.lift_tolerance_snapshot,
             "tolerance_source": session.tolerance_source_snapshot,
@@ -738,14 +898,10 @@ class DiceRollerMeasurementNode(Node):
                         status=forced_status)
 
         row = self._summary_row(session)
-        with self.summary_path.open("a", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=SUMMARY_FIELDS)
-            writer.writerow(row)
-            stream.flush()
-            os.fsync(stream.fileno())
-
-        session.event_file.flush()
-        session.event_file.close()
+        # One ordered queue item closes the event file first and appends the
+        # summary only afterwards, so summary.csv never points at a still-open
+        # or partially flushed event file.
+        self._write_queue.put(("finalize", session.event_file, row))
         self.sessions.pop(session.goal_uuid, None)
         self.get_logger().info(
             "Recorded %s action %s: %s; total=%s ms" % (
@@ -754,9 +910,25 @@ class DiceRollerMeasurementNode(Node):
                 row["action_total_from_goal_accepted_observation_ms"] or
                 row["action_total_from_first_observation_ms"]))
 
+    def _finalize_ready_sessions(self):
+        now_ns = time.monotonic_ns()
+        for session in list(self.sessions.values()):
+            if (session.finalize_after_steady_ns is not None and
+                    now_ns >= session.finalize_after_steady_ns):
+                self._finalize_session(session)
+
     def close_active_sessions(self):
         for session in list(self.sessions.values()):
-            self._finalize_session(session, forced_status="MONITOR_STOPPED")
+            if session.terminal_status:
+                self._finalize_session(session)
+            else:
+                self._finalize_session(session, forced_status="MONITOR_STOPPED")
+
+        # Drain all pending event rows and close their files before shutdown.
+        self._write_queue.join()
+        self._write_queue.put(None)
+        self._write_queue.join()
+        self._writer_thread.join(timeout=2.0)
 
 
 def main(args=None):

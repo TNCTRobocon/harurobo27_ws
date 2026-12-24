@@ -49,7 +49,7 @@ dice_roller_node:
     # 相対目標値。各目標値はノード起動時に取得したフィードバック値を基準として加算する
     expand_angle_deg: 0.0
     expand_lift_position_mm: 0.0
-    execute_lift_position_mm: 200.0
+    execute_lift_position_mm: 100.0
     front_lift_position_mm: 350.0
 
     # BACK動作で使用する昇降目標位置。ノード起動時の位置を基準とした相対値 [mm]
