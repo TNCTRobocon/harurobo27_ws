@@ -8,35 +8,35 @@
 
 TEST(OriginReturnWindow, SelectsFirstWindowForPositionInsideIt)
 {
-  const auto window = shoot_belt::selectOriginReturnWindow(250.0, 1500.0, 500.0);
+  const auto window = shoot_belt::selectOriginReturnWindow(250.0, 1500.0, 0.0, 500.0);
   EXPECT_DOUBLE_EQ(window.lower_mm, 0.0);
   EXPECT_DOUBLE_EQ(window.upper_mm, 500.0);
 }
 
 TEST(OriginReturnWindow, SelectsNextWindowForPositionInGap)
 {
-  const auto window = shoot_belt::selectOriginReturnWindow(600.0, 1500.0, 500.0);
+  const auto window = shoot_belt::selectOriginReturnWindow(600.0, 1500.0, 0.0, 500.0);
   EXPECT_DOUBLE_EQ(window.lower_mm, 1500.0);
   EXPECT_DOUBLE_EQ(window.upper_mm, 2000.0);
 }
 
 TEST(OriginReturnWindow, KeepsPositionAtWindowUpperBoundaryInThatWindow)
 {
-  const auto window = shoot_belt::selectOriginReturnWindow(2000.0, 1500.0, 500.0);
+  const auto window = shoot_belt::selectOriginReturnWindow(2000.0, 1500.0, 0.0, 500.0);
   EXPECT_DOUBLE_EQ(window.lower_mm, 1500.0);
   EXPECT_DOUBLE_EQ(window.upper_mm, 2000.0);
 }
 
 TEST(OriginReturnWindow, SelectsThirdWindowAfterSecondWindow)
 {
-  const auto window = shoot_belt::selectOriginReturnWindow(2100.0, 1500.0, 500.0);
+  const auto window = shoot_belt::selectOriginReturnWindow(2100.0, 1500.0, 0.0, 500.0);
   EXPECT_DOUBLE_EQ(window.lower_mm, 3000.0);
   EXPECT_DOUBLE_EQ(window.upper_mm, 3500.0);
 }
 
 TEST(OriginReturnWindow, NegativePositionSelectsFirstWindow)
 {
-  const auto window = shoot_belt::selectOriginReturnWindow(-100.0, 1500.0, 500.0);
+  const auto window = shoot_belt::selectOriginReturnWindow(-100.0, 1500.0, 0.0, 500.0);
   EXPECT_DOUBLE_EQ(window.lower_mm, 0.0);
   EXPECT_DOUBLE_EQ(window.upper_mm, 500.0);
 }
@@ -44,7 +44,56 @@ TEST(OriginReturnWindow, NegativePositionSelectsFirstWindow)
 TEST(OriginReturnWindow, RejectsOverlappingWindowDimensions)
 {
   EXPECT_THROW(
-    shoot_belt::selectOriginReturnWindow(0.0, 500.0, 500.0),
+    shoot_belt::selectOriginReturnWindow(0.0, 500.0, 0.0, 500.0),
+    std::invalid_argument);
+}
+
+TEST(OriginReturnWindow, AppliesStartOffsetToFirstWindow)
+{
+  const auto window = shoot_belt::selectOriginReturnWindow(250.0, 1500.0, 10.0, 500.0);
+  EXPECT_DOUBLE_EQ(window.lower_mm, 10.0);
+  EXPECT_DOUBLE_EQ(window.upper_mm, 500.0);
+}
+
+TEST(OriginReturnWindow, SelectsFirstWindowWhenPositionIsBeforeStartOffset)
+{
+  const auto window = shoot_belt::selectOriginReturnWindow(5.0, 1500.0, 10.0, 500.0);
+  EXPECT_DOUBLE_EQ(window.lower_mm, 10.0);
+  EXPECT_DOUBLE_EQ(window.upper_mm, 500.0);
+}
+
+TEST(OriginReturnWindow, AppliesStartOffsetToLaterWindows)
+{
+  const auto window = shoot_belt::selectOriginReturnWindow(1600.0, 1500.0, 10.0, 500.0);
+  EXPECT_DOUBLE_EQ(window.lower_mm, 1510.0);
+  EXPECT_DOUBLE_EQ(window.upper_mm, 2000.0);
+}
+
+TEST(OriginReturnWindow, IncludesStartOffsetBoundary)
+{
+  const auto window = shoot_belt::selectOriginReturnWindow(1510.0, 1500.0, 10.0, 500.0);
+  EXPECT_DOUBLE_EQ(window.lower_mm, 1510.0);
+  EXPECT_DOUBLE_EQ(window.upper_mm, 2000.0);
+}
+
+TEST(OriginReturnWindow, SelectsNextWindowWhenPositionIsInGap)
+{
+  const auto window = shoot_belt::selectOriginReturnWindow(600.0, 1500.0, 10.0, 500.0);
+  EXPECT_DOUBLE_EQ(window.lower_mm, 1510.0);
+  EXPECT_DOUBLE_EQ(window.upper_mm, 2000.0);
+}
+
+TEST(OriginReturnWindow, KeepsUpperBoundaryInCurrentWindow)
+{
+  const auto window = shoot_belt::selectOriginReturnWindow(2000.0, 1500.0, 10.0, 500.0);
+  EXPECT_DOUBLE_EQ(window.lower_mm, 1510.0);
+  EXPECT_DOUBLE_EQ(window.upper_mm, 2000.0);
+}
+
+TEST(OriginReturnWindow, RejectsStartOffsetAtOrAboveEndOffset)
+{
+  EXPECT_THROW(
+    shoot_belt::selectOriginReturnWindow(100.0, 1500.0, 500.0, 500.0),
     std::invalid_argument);
 }
 

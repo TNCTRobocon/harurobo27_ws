@@ -78,6 +78,8 @@ public:
     // position-hold phase after origin reset has been removed, so it is unused.
     declare_parameter<double>("position_return_timeout_sec", 5.0);
     origin_return_interval_mm_ = declare_parameter<double>("origin_return_interval_mm", 1125.0);
+    origin_search_start_offset_mm_ =
+      declare_parameter<double>("origin_search_start_offset_mm", 10.0);
     origin_return_velocity_ramp_enabled_ =
       declare_parameter<bool>("origin_return_velocity_ramp_enabled", false);
     origin_return_velocity_rad_s_ =
@@ -566,11 +568,13 @@ private:
     if (!finite(shoot_current_a_) || !finite(max_acceleration_distance_mm_) ||
       max_acceleration_distance_mm_ <= 0.0 ||
       !finite(origin_return_interval_mm_) || origin_return_interval_mm_ <= 0.0 ||
+      !finite(origin_search_start_offset_mm_) || origin_search_start_offset_mm_ < 0.0 ||
+      origin_search_start_offset_mm_ >= max_acceleration_distance_mm_ ||
       max_acceleration_distance_mm_ >= origin_return_interval_mm_)
     {
       throw std::invalid_argument(
-        "Current and origin distances must be finite and positive; "
-        "max_acceleration_distance_mm must be smaller than origin_return_interval_mm");
+        "Invalid origin search distances: start offset must be >= 0 and smaller than "
+        "max_acceleration_distance_mm, which must be smaller than origin_return_interval_mm");
     }
     if (!finite(origin_return_velocity_rad_s_) || origin_return_velocity_rad_s_ <= 0.0 ||
       !finite(origin_return_initial_velocity_rad_s_) ||
@@ -2054,6 +2058,7 @@ private:
       window = shoot_belt::selectOriginReturnWindow(
         static_cast<double>(feedback.position),
         origin_return_interval_mm_,
+        origin_search_start_offset_mm_,
         max_acceleration_distance_mm_);
     } catch (const std::exception & e) {
       RCLCPP_ERROR(get_logger(), "Cannot select origin-return window: %s", e.what());
@@ -2084,9 +2089,10 @@ private:
     RCLCPP_INFO(
       get_logger(),
       "Origin-return window selected: current=%.3f mm, window=[%.3f, %.3f] mm, "
-      "interval=%.3f mm, width=%.3f mm",
+      "interval=%.3f mm, start_offset=%.3f mm, end_offset=%.3f mm",
       feedback.position, window.lower_mm, window.upper_mm,
-      origin_return_interval_mm_, max_acceleration_distance_mm_);
+      origin_return_interval_mm_, origin_search_start_offset_mm_,
+      max_acceleration_distance_mm_);
 
     // Start at low speed when ramping is enabled; otherwise preserve the
     // legacy immediate full-speed command. The loops below follow this setting.
@@ -2138,7 +2144,8 @@ private:
       if (position_mm > window.upper_mm) {
         try {
           window = shoot_belt::selectOriginReturnWindow(
-            position_mm, origin_return_interval_mm_, max_acceleration_distance_mm_);
+            position_mm, origin_return_interval_mm_, origin_search_start_offset_mm_,
+            max_acceleration_distance_mm_);
         } catch (const std::exception & e) {
           RCLCPP_ERROR(get_logger(), "Cannot advance origin-return window: %s", e.what());
           reason = Interrupt::INTERNAL_ERROR;
@@ -2818,6 +2825,7 @@ private:
   double position_tolerance_mm_{1.415};
   double position_stable_time_sec_{0.1};
   double origin_return_interval_mm_{1125.0};
+  double origin_search_start_offset_mm_{10.0};
   bool origin_return_velocity_ramp_enabled_{false};
   double origin_return_velocity_rad_s_{15.0};
   double origin_return_initial_velocity_rad_s_{5.0};

@@ -234,37 +234,44 @@ private:
 };
 
 // Select the first non-negative window whose upper edge is not behind the
-// current position. If the current position is already inside a window,
-// that window is returned; a position in a gap selects the next window.
+// current position. Each window is
+// [n * interval + start_offset, n * interval + end_offset] for n >= 0.
+// If the current position is already inside a window, that window is returned;
+// a position before the first window or in a gap selects the next applicable window.
 inline OriginReturnWindow selectOriginReturnWindow(
   double current_position_mm,
   double interval_mm,
-  double window_width_mm)
+  double start_offset_mm,
+  double end_offset_mm)
 {
   if (!std::isfinite(current_position_mm) ||
     !std::isfinite(interval_mm) ||
-    !std::isfinite(window_width_mm) ||
+    !std::isfinite(start_offset_mm) ||
+    !std::isfinite(end_offset_mm) ||
     interval_mm <= 0.0 ||
-    window_width_mm <= 0.0 ||
-    window_width_mm >= interval_mm)
+    start_offset_mm < 0.0 ||
+    end_offset_mm <= start_offset_mm ||
+    end_offset_mm >= interval_mm)
   {
     throw std::invalid_argument("Invalid origin-return position or window dimensions");
   }
 
   const long double position = static_cast<long double>(current_position_mm);
   const long double interval = static_cast<long double>(interval_mm);
-  const long double width = static_cast<long double>(window_width_mm);
+  const long double start_offset = static_cast<long double>(start_offset_mm);
+  const long double end_offset = static_cast<long double>(end_offset_mm);
 
-  long double index = std::max(0.0L, std::ceil((position - width) / interval));
-  long double lower = index * interval;
-  long double upper = lower + width;
+  long double index = std::max(
+    0.0L, std::ceil((position - end_offset) / interval));
+  long double lower = index * interval + start_offset;
+  long double upper = index * interval + end_offset;
 
   // Correct a possible floating-point rounding edge so upper is never below
   // the measured position.
   if (upper < position) {
     index += 1.0L;
-    lower = index * interval;
-    upper = lower + width;
+    lower = index * interval + start_offset;
+    upper = index * interval + end_offset;
   }
 
   const long double max_double =

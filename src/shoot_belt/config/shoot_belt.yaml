@@ -26,13 +26,18 @@ shoot_belt_sequence:
     max_shoot_current_a: 50.0
 
     # アクション時は加速開始位置からの移動距離がこの値 [mm] に達すると加速を終了する。
-    # 原点復帰時は、各復帰窓の幅としても使用する。
+    # 原点復帰時は、各探索窓の終端位置オフセットとしても使用する。
     max_acceleration_distance_mm: 473.0
 
     # 原点復帰窓の基準間隔 [mm]。
-    # n * interval ～ n * interval + max_acceleration_distance_mm の窓を n>=0 で作る。
-    # 現在位置が窓の中ならその窓で反転し、窓の間なら次の窓まで正方向へ進む。
+    # n * interval + origin_search_start_offset_mm ～
+    # n * interval + max_acceleration_distance_mm の範囲を n>=0 で探索する。
+    # 現在位置が窓の中ならその窓で反転し、窓の前や窓の間なら次の窓まで正方向へ進む。
     origin_return_interval_mm: 1432.56
+
+    # 各周回で原点探索領域を開始する位置のオフセット [mm]。
+    # 0.0 にすると従来どおり n * interval から探索する。
+    origin_search_start_offset_mm: 10.0
 
     # 原点復帰時の速度指令にランプ制御を適用するか。
     # false: 最初から最終速度を指令。true: 初期速度から設定した角加速度で増速。
