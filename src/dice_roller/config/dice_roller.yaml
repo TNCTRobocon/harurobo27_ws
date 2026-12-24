@@ -1,55 +1,58 @@
 dice_roller_node:
   ros__parameters:
-    # ros2_socketcan topics.
+    # ros2_socketcanで使用するトピック
     can_rx_topic: /can_rx
     can_tx_topic: /can_tx
 
-    # Face pair is received from weed_pointer/srv/SetDiceFaces.
+    # weed_pointerから受信するサイコロの左右の面の組み合わせを受け取るサービス
     dice_faces_service_name: /weed_pointer/set_dice_faces
 
-    # Actions.
+    # アクション名
     expand_action_name: /dice_roller/expand
     execute_action_name: /dice_roller/execute
 
-    # External mechanism services. The test receiver provides these by default
-    # only when explicitly launched; replace the server implementation later.
+    # 外部機構との連携に使用するサービス名
+    # テスト用の受信ノードは、明示的に起動した場合のみこれらのサービスを提供する
     start_service_name: /dice_roller/start
     end_service_name: /dice_roller/end
 
-    # State-machine and CAN command timing.
+    # 状態遷移処理およびCAN指令の送信周期
     control_period_ms: 10
     can_command_period_ms: 50
 
-    # Axis direction: 1 keeps the STM32/CAN direction, -1 reverses it.
-    # Targets and feedback are converted consistently; tolerances stay positive.
+    # 各軸の方向を設定する符号。1はSTM32/CANの方向を維持し、-1は反転する
+    # 目標値とフィードバックには同じ方向変換を適用し、許容誤差は正の値で指定する
     rotation_direction_sign: 1
     lift_direction_sign: 1
 
-    # Feedback validity and completion conditions.
+    # フィードバックの有効期限および動作完了の判定条件
     feedback_timeout_sec: 1.0
-    feedback_stable_time_sec: 0.10
+    feedback_stable_time_sec: 0.0
     rotation_tolerance_deg: 2.0
-    lift_position_tolerance_mm: 3.0
+    lift_position_tolerance_mm: 2.0
 
-    # Per-actuator action timeouts.
+    # 各アクチュエータの動作タイムアウト時間 [秒]
     rotation_timeout_sec: 10.0
     lift_timeout_sec: 10.0
     gripper_timeout_sec: 5.0
-    # CAN ID 0x1A2 close command value. Select either 1 or 3.
-    # This is the TX command value; closed-state feedback on 0x2A2 remains 1.
+
+    # CAN ID 0x1A2で送信する把持を閉じる指令値（1または3を指定）
+    # これは送信指令値。閉状態のフィードバックはCAN ID 0x2A2で引き続き1として受信する
     gripper_close_command: 1
-    # Delay after closed-state feedback is stable, before moving the lift.
+
+    # 把持が閉状態になったことを示すフィードバックが安定してから、昇降動作を開始するまでの待機時間 [秒]
     gripper_close_wait_sec: 0.0
 
-    # Maximum wait for external start/end service availability and responses.
+    # 外部のSTART/ENDサービスが利用可能になるまで、および応答を受信するまでの最大待機時間 [秒]
     service_call_timeout_sec: 3.0
 
-    # Relative targets. These values are added to the startup feedback origin.
+    # 相対目標値。各目標値はノード起動時に取得したフィードバック値を基準として加算する
     expand_angle_deg: 0.0
     expand_lift_position_mm: 0.0
     execute_lift_position_mm: 200.0
     front_lift_position_mm: 350.0
-    # Back-side operation lift target, relative to the node-startup position.
+
+    # BACK動作で使用する昇降目標位置。ノード起動時の位置を基準とした相対値 [mm]
     back_lift_position_mm: 10.0
 
 dice_roller_test_service_receiver:
